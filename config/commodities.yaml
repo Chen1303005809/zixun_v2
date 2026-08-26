@@ -1,0 +1,461 @@
+commodities:
+  - code: rebar
+    name: 螺纹钢
+    aliases: [螺纹钢, 螺纹, 建筑钢材, 钢材]
+    sector: 黑色系
+    futures_prefix: rb
+  - code: iron_ore
+    name: 铁矿石
+    aliases: [铁矿石, 铁矿, 港口矿]
+    sector: 黑色系
+    futures_prefix: i
+  - code: coking_coal
+    name: 焦煤
+    aliases: [焦煤, 炼焦煤, 蒙煤]
+    sector: 黑色系
+    futures_prefix: jm
+  - code: coke
+    name: 焦炭
+    aliases: [焦炭, 焦企, 焦化]
+    sector: 黑色系
+    futures_prefix: j
+  - code: crude_oil
+    name: 原油
+    aliases: [原油, 原油SC, SC, 石油]
+    sector: 能源化工
+    futures_prefix: sc
+  - code: fuel_oil
+    name: 燃料油
+    aliases: [燃料油, 燃油, FU]
+    sector: 能源化工
+    futures_prefix: fu
+  - code: low_sulfur_fuel_oil
+    name: 低硫燃料油
+    aliases: [低硫燃料油, 低硫油, LU]
+    sector: 能源化工
+    futures_prefix: lu
+  - code: lpg
+    name: 液化气
+    aliases: [液化气, LPG, PG, 液化石油气]
+    sector: 能源化工
+    futures_prefix: pg
+  - code: soybeans
+    name: 黄大豆一号
+    aliases: [大豆, 美豆, 黄大豆, 豆一, 豆二]
+    sector: 农产品
+    futures_prefix: a
+  - code: soybean_meal
+    name: 豆粕
+    aliases: [豆粕, 豆粕期货, 饲料粕]
+    sector: 农产品
+    futures_prefix: m
+  - code: soybean_oil
+    name: 豆油
+    aliases: [豆油, 大豆油, 豆油期货]
+    sector: 农产品
+    futures_prefix: y
+  - code: palm_oil
+    name: 棕榈油
+    aliases: [棕榈油, 棕油, 棕榈油期货]
+    sector: 农产品
+    futures_prefix: p
+  - code: corn
+    name: 玉米
+    aliases: [玉米, 玉米期货, 美玉米]
+    sector: 农产品
+    futures_prefix: c
+  - code: live_hog
+    name: 生猪
+    aliases: [生猪, 猪价, 生猪期货]
+    sector: 农产品
+    futures_prefix: lh
+  - code: copper
+    name: 铜
+    aliases: [铜, 电解铜, 精炼铜, 阴极铜, 沪铜]
+    alias_exclusion_contexts:
+      铜: [铜版纸]
+    sector: 有色
+    futures_prefix: cu
+  - code: aluminum
+    name: 铝
+    aliases: [铝, 电解铝, 铝锭, 沪铝]
+    sector: 有色
+    futures_prefix: al
+  - code: zinc
+    name: 锌
+    aliases: [锌, 锌锭, 沪锌]
+    sector: 有色
+    futures_prefix: zn
+  - code: lead
+    name: 铅
+    aliases: [铅, 铅锭, 沪铅]
+    sector: 有色
+    futures_prefix: pb
+  - code: nickel
+    name: 镍
+    aliases: [镍, 电解镍, 沪镍]
+    sector: 有色
+    futures_prefix: ni
+  - code: tin
+    name: 锡
+    aliases: [锡, 锡锭, 沪锡]
+    sector: 有色
+    futures_prefix: sn
+  - code: industrial_silicon
+    name: 工业硅
+    aliases: [工业硅, 金属硅, 工业硅期货]
+    sector: 新能源
+    futures_prefix: si
+  - code: polysilicon
+    name: 多晶硅
+    aliases: [多晶硅, 硅料, 多晶硅期货]
+    sector: 新能源
+    futures_prefix: ps
+  - code: lithium_carbonate
+    name: 碳酸锂
+    aliases: [碳酸锂, 锂盐, 锂矿, 碳酸锂期货]
+    sector: 新能源
+    futures_prefix: lc
+
+  # 郑州商品交易所（CZCE）——农产品
+  - code: sugar
+    name: 白糖
+    aliases: [白糖, 食糖, 原糖, 白糖现货]
+    sector: 农产品
+    futures_prefix: sr
+  - code: cotton
+    name: 棉花
+    aliases: [棉花, 皮棉, 籽棉, 棉花现货]
+    sector: 农产品
+    futures_prefix: cf
+  - code: common_wheat
+    name: 普麦
+    aliases: [普麦, 普通小麦, 小麦现货]
+    sector: 农产品
+    futures_prefix: pm
+  - code: strong_wheat
+    name: 强麦
+    aliases: [强麦, 强筋小麦, 优质强筋小麦]
+    sector: 农产品
+    futures_prefix: wh
+  - code: early_indica_rice
+    name: 早籼稻
+    aliases: [早籼稻, 早稻, 籼稻]
+    sector: 农产品
+    futures_prefix: ri
+  - code: late_indica_rice
+    name: 晚籼稻
+    aliases: [晚籼稻, 晚稻, 中晚籼稻]
+    sector: 农产品
+    futures_prefix: lr
+  - code: japonica_paddy
+    name: 粳稻
+    aliases: [粳稻, 粳稻谷, 粳稻现货]
+    sector: 农产品
+    futures_prefix: jr
+  - code: rapeseed_meal
+    name: 菜籽粕
+    aliases: [菜籽粕, 菜粕, 油菜籽粕]
+    sector: 农产品
+    futures_prefix: rm
+  - code: rapeseed
+    name: 油菜籽
+    aliases: [油菜籽, 菜籽, 油菜籽现货]
+    sector: 农产品
+    futures_prefix: rs
+  - code: rapeseed_oil
+    name: 菜籽油
+    aliases: [菜籽油, 菜油, 进口菜油]
+    sector: 农产品
+    futures_prefix: oi
+  - code: cotton_yarn
+    name: 棉纱
+    aliases: [棉纱, 棉纱现货, 纱线]
+    sector: 农产品
+    futures_prefix: cy
+  - code: apple
+    name: 苹果
+    aliases: [苹果, 红富士苹果, 苹果现货]
+    alias_exclusion_contexts:
+      苹果: [苹果公司, 苹果手机, iPhone, iPad, Mac, 谷歌, 亚马逊, 微软, 特斯拉, 英伟达, 华为]
+    sector: 农产品
+    futures_prefix: ap
+  - code: red_dates
+    name: 红枣
+    aliases: [红枣, 灰枣, 红枣现货]
+    sector: 农产品
+    futures_prefix: cj
+  - code: peanut
+    name: 花生
+    aliases: [花生, 花生米, 花生现货]
+    sector: 农产品
+    futures_prefix: pk
+
+  # 郑州商品交易所（CZCE）——工业、能源与化工
+  - code: thermal_coal
+    name: 动力煤
+    aliases: [动力煤, 电煤, 动力煤现货]
+    sector: 能源化工
+    futures_prefix: zc
+  - code: pta
+    name: PTA
+    aliases: [PTA, 精对苯二甲酸, 对苯二甲酸]
+    sector: 能源化工
+    futures_prefix: ta
+  - code: methanol
+    name: 甲醇
+    aliases: [甲醇, 甲醇现货, 醇类]
+    sector: 能源化工
+    futures_prefix: ma
+  - code: glass
+    name: 玻璃
+    aliases: [玻璃, 浮法玻璃, 玻璃现货]
+    sector: 建材化工
+    futures_prefix: fg
+  - code: ferrosilicon
+    name: 硅铁
+    aliases: [硅铁, 硅铁现货, FeSi]
+    sector: 黑色系
+    futures_prefix: sf
+  - code: silicomanganese
+    name: 锰硅
+    aliases: [锰硅, 硅锰, 锰硅现货]
+    sector: 黑色系
+    futures_prefix: sm
+  - code: urea
+    name: 尿素
+    aliases: [尿素, 尿素现货, 农用尿素]
+    sector: 能源化工
+    futures_prefix: ur
+  - code: soda_ash
+    name: 纯碱
+    aliases: [纯碱, 重碱, 轻碱, 纯碱现货]
+    sector: 建材化工
+    futures_prefix: sa
+  - code: polyester_staple_fiber
+    name: 短纤
+    aliases: [短纤, 涤纶短纤, 聚酯短纤]
+    sector: 能源化工
+    futures_prefix: pf
+  - code: paraxylene
+    name: 对二甲苯
+    aliases: [对二甲苯, PX, 对二甲苯现货]
+    sector: 能源化工
+    futures_prefix: px
+  - code: caustic_soda
+    name: 烧碱
+    aliases: [烧碱, 液碱, 片碱, 烧碱现货]
+    sector: 建材化工
+    futures_prefix: sh
+  - code: bottle_chips
+    name: 瓶片
+    aliases: [瓶片, 聚酯瓶片, PET瓶片]
+    sector: 能源化工
+    futures_prefix: pr
+  - code: propylene
+    name: 丙烯
+    aliases: [丙烯, 聚合级丙烯, 丙烯现货]
+    sector: 能源化工
+    futures_prefix: pl
+
+  # 大连商品交易所（DCE）——新增农业与工业品种
+  - code: corn_starch
+    name: 玉米淀粉
+    aliases: [玉米淀粉, 淀粉, 玉米淀粉现货]
+    sector: 农产品
+    futures_prefix: cs
+  - code: soybean_no2
+    name: 黄大豆二号
+    aliases: [黄大豆二号, 豆二, 进口大豆, 美豆]
+    sector: 农产品
+    futures_prefix: b
+  - code: fiberboard
+    name: 纤维板
+    aliases: [纤维板, 人造板, 纤维板现货]
+    sector: 林木纸业
+    futures_prefix: fb
+  - code: plywood
+    name: 胶合板
+    aliases: [胶合板, 夹板, 胶合板现货]
+    sector: 林木纸业
+    futures_prefix: bb
+  - code: eggs
+    name: 鸡蛋
+    aliases: [鸡蛋, 鸡蛋现货, 蛋价]
+    sector: 农产品
+    futures_prefix: jd
+  - code: japonica_rice
+    name: 粳米
+    aliases: [粳米, 大米, 粳米现货]
+    sector: 农产品
+    futures_prefix: rr
+  - code: logs
+    name: 原木
+    aliases: [原木, 针叶原木, 原木现货]
+    sector: 林木纸业
+    futures_prefix: lg
+  - code: linear_polyethylene
+    name: 聚乙烯
+    aliases: [聚乙烯, 线型低密度聚乙烯, LLDPE]
+    sector: 能源化工
+    futures_prefix: l
+  - code: pvc
+    name: 聚氯乙烯
+    aliases: [聚氯乙烯, PVC, PVC现货]
+    sector: 能源化工
+    futures_prefix: v
+  - code: polypropylene
+    name: 聚丙烯
+    aliases: [聚丙烯, PP, 聚丙烯现货]
+    sector: 能源化工
+    futures_prefix: pp
+  - code: ethylene_glycol
+    name: 乙二醇
+    aliases: [乙二醇, MEG, 乙二醇现货]
+    sector: 能源化工
+    futures_prefix: eg
+  - code: styrene
+    name: 苯乙烯
+    aliases: [苯乙烯, 苯乙烯现货, SM苯乙烯]
+    sector: 能源化工
+    futures_prefix: eb
+  - code: pure_benzene
+    name: 纯苯
+    aliases: [纯苯, 苯现货, 纯苯现货]
+    sector: 能源化工
+    futures_prefix: bz
+
+  # 上海期货交易所（SHFE）——新增品种
+  - code: alumina
+    name: 氧化铝
+    aliases: [氧化铝, 氧化铝现货, 电解铝氧化铝]
+    sector: 有色
+    futures_prefix: ao
+  - code: cast_aluminum_alloy
+    name: 铸造铝合金
+    aliases: [铸造铝合金, 铝合金, 再生铝]
+    sector: 有色
+    futures_prefix: ad
+  - code: gold
+    name: 黄金
+    aliases: [黄金, 沪金, 金价, 现货黄金, COMEX黄金]
+    alias_exclusion_contexts:
+      黄金: [黄金周]
+    sector: 贵金属
+    futures_prefix: au
+  - code: silver
+    name: 白银
+    aliases: [白银, 沪银, 银价, 现货白银, COMEX白银]
+    sector: 贵金属
+    futures_prefix: ag
+  - code: wire_rod
+    name: 线材
+    aliases: [线材, 高线, 线材现货]
+    sector: 黑色系
+    futures_prefix: wr
+  - code: hot_rolled_coil
+    name: 热轧卷板
+    aliases: [热轧卷板, 热卷, 热轧板卷]
+    sector: 黑色系
+    futures_prefix: hc
+  - code: stainless_steel
+    name: 不锈钢
+    aliases: [不锈钢, 不锈钢卷板, 不锈钢现货]
+    sector: 黑色系
+    futures_prefix: ss
+  - code: bitumen
+    name: 沥青
+    aliases: [沥青, 石油沥青, 沥青现货]
+    sector: 能源化工
+    futures_prefix: bu
+  - code: synthetic_rubber
+    name: 合成橡胶
+    aliases: [合成橡胶, 丁二烯橡胶, 顺丁橡胶]
+    sector: 橡胶
+    futures_prefix: br
+  - code: natural_rubber
+    name: 天然橡胶
+    aliases: [天然橡胶, 沪胶, 橡胶现货]
+    sector: 橡胶
+    futures_prefix: ru
+  - code: pulp
+    name: 纸浆
+    aliases: [纸浆, 木浆, 针叶浆, 阔叶浆]
+    sector: 林木纸业
+    futures_prefix: sp
+  - code: offset_printing_paper
+    name: 胶版印刷纸
+    aliases: [胶版印刷纸, 胶版纸, 双胶纸]
+    sector: 林木纸业
+    futures_prefix: op
+
+  # 中国金融期货交易所（CFFEX）——股指与利率
+  - code: csi_300
+    name: 沪深300
+    aliases: [沪深300, 沪深300指数, CSI300]
+    sector: 金融期货
+    futures_prefix: if
+  - code: csi_500
+    name: 中证500
+    aliases: [中证500, 中证500指数, CSI500]
+    sector: 金融期货
+    futures_prefix: ic
+  - code: csi_1000
+    name: 中证1000
+    aliases: [中证1000, 中证1000指数, CSI1000]
+    sector: 金融期货
+    futures_prefix: im
+  - code: sse_50
+    name: 上证50
+    aliases: [上证50, 上证50指数, SSE50]
+    sector: 金融期货
+    futures_prefix: ih
+  - code: treasury_bond_2y
+    name: 2年期国债
+    aliases: [2年期国债, 二年期国债, 2年国债]
+    sector: 金融期货
+    futures_prefix: ts
+  - code: treasury_bond_5y
+    name: 5年期国债
+    aliases: [5年期国债, 五年期国债, 5年国债]
+    sector: 金融期货
+    futures_prefix: tf
+  - code: treasury_bond_10y
+    name: 10年期国债
+    aliases: [10年期国债, 十年期国债, 10年国债]
+    sector: 金融期货
+    futures_prefix: t
+  - code: treasury_bond_30y
+    name: 30年期国债
+    aliases: [30年期国债, 三十年期国债, 30年国债]
+    sector: 金融期货
+    futures_prefix: tl
+
+  # 上海国际能源交易中心（INE）——新增品种
+  - code: tsr20_rubber
+    name: 20号胶
+    aliases: [20号胶, 20号标准胶, TSR20, 20号胶现货]
+    sector: 橡胶
+    futures_prefix: nr
+  - code: bonded_copper
+    name: 国际铜
+    aliases: [国际铜, 保税铜, BC铜, 保税区铜]
+    sector: 有色
+    futures_prefix: bc
+  - code: containerized_freight_index
+    name: 航运指数（欧线）
+    aliases: [集运, 集运指数欧线, 集运指数（欧线）, 欧线, 欧线期货, SCFIS欧线, 集装箱运价, 欧洲集装箱运价指数]
+    sector: 航运
+    futures_prefix: ec
+
+  # 广州期货交易所（GFEX）——贵金属
+  - code: platinum
+    name: 铂
+    aliases: [铂, 铂金, 现货铂, 铂金现货]
+    sector: 贵金属
+    futures_prefix: pt
+  - code: palladium
+    name: 钯
+    aliases: [钯, 钯金, 现货钯, 钯金现货]
+    sector: 贵金属
+    futures_prefix: pd

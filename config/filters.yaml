@@ -1,0 +1,27 @@
+global:
+  include_keywords: []
+  exclude_keywords:
+    - 会议
+    - 峰会
+    - 培训
+    - 招聘
+    - 广告
+    - 视频
+    - 直播
+    - 期货收盘
+    - 期货夜盘
+    - 行情回顾
+  regional_keywords:
+    - 北京
+    - 上海
+    - 山东
+    - 河北
+    - 山西
+    - 唐山
+    - 天津
+    - 广州
+    - 浙江
+    - 江苏
+  national_keywords: [全国, 国内, 全球, 进口, 出口]
+  excluded_content_types: [video, marketing, price]
+sources: {}

@@ -1,0 +1,51 @@
+# Structural configuration only. Runtime state such as enabled, schedules and
+# checkpoints remains in SQLite and is preserved during a config sync.
+sources:
+  # 100ppi exposes a cross-industry spot-data list.  The adapter applies a
+  # rolling 24-hour cutoff after parsing each detail page; this source stays
+  # disabled until public-access and authorization checks pass.
+  - id: ppi100_spot_data
+    adapter: ppi100
+    profile: spot_data_listing
+    entry_url: https://www.100ppi.com/data/dlist--11--{page}.html
+    default_commodities:
+      [rebar, iron_ore, coking_coal, coke, crude_oil, fuel_oil, low_sulfur_fuel_oil, lpg, soybeans, soybean_meal, soybean_oil, palm_oil, corn, live_hog, copper, aluminum, zinc, lead, nickel, tin, industrial_silicon, polysilicon, lithium_carbonate, sugar, cotton, common_wheat, strong_wheat, early_indica_rice, late_indica_rice, japonica_paddy, rapeseed_meal, rapeseed, rapeseed_oil, cotton_yarn, apple, red_dates, peanut, thermal_coal, pta, methanol, glass, ferrosilicon, silicomanganese, urea, soda_ash, polyester_staple_fiber, paraxylene, caustic_soda, bottle_chips, propylene, corn_starch, soybean_no2, fiberboard, plywood, eggs, japonica_rice, logs, linear_polyethylene, pvc, polypropylene, ethylene_glycol, styrene, pure_benzene, alumina, cast_aluminum_alloy, gold, silver, wire_rod, hot_rolled_coil, stainless_steel, bitumen, synthetic_rubber, natural_rubber, pulp, offset_printing_paper, csi_300, csi_500, csi_1000, sse_50, treasury_bond_2y, treasury_bond_5y, treasury_bond_10y, treasury_bond_30y, tsr20_rubber, bonded_copper, containerized_freight_index, platinum, palladium]
+    initially_enabled: false
+    commodity_tagging: keyword
+    report_type: data
+    max_pages: 2
+    rate_limit_seconds: 3
+    empty_ok: false
+
+  - id: eastmoney_futures_commodities
+    adapter: eastmoney
+    profile: futures_homepage
+    entry_url: https://futures.eastmoney.com/
+    default_commodities:
+      [soybeans, soybean_meal, soybean_oil, palm_oil, corn, live_hog, copper, aluminum, zinc, lead, nickel, tin, industrial_silicon, polysilicon, lithium_carbonate]
+    initially_enabled: false
+    commodity_tagging: keyword_title
+    report_type: analysis
+    max_pages: 1
+    rate_limit_seconds: 2
+    empty_ok: false
+    title_include_keywords:
+      [大豆, 美豆, 豆粕, 豆油, 棕榈油, 玉米, 生猪, 猪价, 沪铜, 电解铜, 精炼铜, 阴极铜, 沪铝, 电解铝, 铝锭, 沪锌, 锌锭, 沪铅, 铅锭, 沪镍, 电解镍, 沪锡, 锡锭, 工业硅, 多晶硅, 硅料, 碳酸锂, 锂盐, 锂矿]
+    title_exclude_keywords: [期货早餐, 午盘播报, 收评, 要闻汇总, 交易提示, 期货日报]
+
+  # 综合资讯的可见列表由 czhzx.html 自身的动态栏目接口提供；入口页声明栏目 ID 和页大小。
+  - id: eastmoney_futures_comprehensive
+    adapter: eastmoney
+    profile: futures_comprehensive
+    entry_url: https://futures.eastmoney.com/a/czhzx.html
+    default_commodities:
+      [rebar, iron_ore, coking_coal, coke, crude_oil, fuel_oil, low_sulfur_fuel_oil, lpg, soybeans, soybean_meal, soybean_oil, palm_oil, corn, live_hog, copper, aluminum, zinc, lead, nickel, tin, industrial_silicon, polysilicon, lithium_carbonate, sugar, cotton, common_wheat, strong_wheat, early_indica_rice, late_indica_rice, japonica_paddy, rapeseed_meal, rapeseed, rapeseed_oil, cotton_yarn, apple, red_dates, peanut, thermal_coal, pta, methanol, glass, ferrosilicon, silicomanganese, urea, soda_ash, polyester_staple_fiber, paraxylene, caustic_soda, bottle_chips, propylene, corn_starch, soybean_no2, fiberboard, plywood, eggs, japonica_rice, logs, linear_polyethylene, pvc, polypropylene, ethylene_glycol, styrene, pure_benzene, alumina, cast_aluminum_alloy, gold, silver, wire_rod, hot_rolled_coil, stainless_steel, bitumen, synthetic_rubber, natural_rubber, pulp, offset_printing_paper, csi_300, csi_500, csi_1000, sse_50, treasury_bond_2y, treasury_bond_5y, treasury_bond_10y, treasury_bond_30y, tsr20_rubber, bonded_copper, containerized_freight_index, platinum, palladium]
+    initially_enabled: true
+    # 标题通常只写板块；同一详情正文会按多个品种小标题分段，不能按标题预筛。
+    commodity_tagging: keyword
+    report_type: analysis
+    max_pages: 3
+    rate_limit_seconds: 2
+    empty_ok: false
+    # 先抓取栏目返回的全部详情，再以标题、栏目摘要和正文品种小标题归类；无命中的泛宏观资讯不入库。
+    require_commodity_match: true

@@ -1,0 +1,29 @@
+# 资讯校准配置。运行时环境变量可覆盖同名值：CALIBRATION_*，例如
+# CALIBRATION_MODEL、CALIBRATION_BASE_URL、CALIBRATION_LOOKBACK_DAYS。
+# API key 只从 OPENAI_API_KEY 读取，绝不写入此文件。
+
+retrieval:
+  lookback_days: 3
+  max_articles: 15
+  fallback_to_sector: true
+  summary_cap: 200
+  preview_cap: 160
+
+time_alignment:
+  timezone: Asia/Shanghai
+  bar_duration_minutes: 60
+  impact_window_hours:
+    default: null
+
+llm:
+  base_url: https://api.deepseek.com/v1
+  model: deepseek-chat
+  temperature: 0.3
+  max_retries: 2
+  timeout_seconds: 60
+
+calibration:
+  max_prob_shift: 0.10
+  max_return_shift: 0.015
+  prob_clamp: [0.0, 1.0]
+  return_clamp: [-0.10, 0.10]

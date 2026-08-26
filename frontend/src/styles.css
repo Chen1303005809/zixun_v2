@@ -1,0 +1,38 @@
+:root {
+  color: #1f2937;
+  background: #f5f7fa;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 1024px; background: #f5f7fa; }
+a { color: #1677ff; }
+.app-layout { min-height: 100vh; }
+.app-sider { border-right: 1px solid #e8edf3; position: relative; }
+.brand { height: 72px; display: flex; align-items: center; gap: 10px; padding: 0 20px; cursor: pointer; border-bottom: 1px solid #f0f0f0; }
+.brand-mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 9px; color: white; background: #1677ff; font-weight: 700; }
+.brand strong, .brand .ant-typography { display: block; line-height: 1.35; }
+.sider-footer { position: absolute; bottom: 18px; left: 20px; }
+.app-header { background: #fff; border-bottom: 1px solid #edf0f5; display: flex; align-items: center; justify-content: space-between; padding: 0 28px; height: 56px; }
+.health-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #52c41a; }
+.health-dot.offline { background: #ff4d4f; }
+.app-content { padding: 28px; max-width: 1600px; width: 100%; margin: 0 auto; }
+.page-stack { width: 100%; }
+.page-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.page-title { margin: 0 !important; }
+.filter-card { background: #fff; }
+.full-width { width: 100%; }
+.drawer-stack { width: 100%; }
+.article-body { white-space: pre-wrap; line-height: 1.85; color: #374151; }
+.json-card pre { max-height: 360px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 0; font-size: 12px; }
+.pagination-row { display: flex; justify-content: flex-end; margin-top: 18px; }
+.clickable-row { cursor: pointer; }
+.clickable-row:hover td { background: #f0f7ff !important; }
+.ant-card { box-shadow: 0 1px 2px rgba(31, 35, 41, 0.04); }
+.ant-table-wrapper { overflow-x: auto; }
+
+@media (max-width: 1100px) {
+  .app-content { padding: 20px; }
+  .app-header { padding: 0 20px; }
+}

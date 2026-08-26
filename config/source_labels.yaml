@@ -1,0 +1,8 @@
+# Stable source IDs are used by APIs, jobs and filters; names are for display only.
+source_labels:
+  - id: ppi100_spot_data
+    name: 生意社·现货数据资讯
+  - id: eastmoney_futures_commodities
+    name: 东方财富·期货商品资讯
+  - id: eastmoney_futures_comprehensive
+    name: 东方财富·期货综合资讯
