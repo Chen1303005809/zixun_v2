@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -22,7 +22,6 @@ from zixun_v2.api.schemas import (
     ArticlesResponse,
     CommodityResponse,
     ErrorResponse,
-    ForecastContractsResponse,
     ForecastResultResponse,
     HealthResponse,
     JobEventResponse,
@@ -41,8 +40,8 @@ from zixun_v2.forecast import (
     ForecastJobConflictError,
     ForecastJobNotFoundError,
     ForecastJobService,
+    ForecastSelectionError,
     artifact_paths,
-    list_forecast_contracts,
     load_forecast_display,
 )
 from zixun_v2.jobs import JobConflictError, JobNotFoundError, JobService
@@ -75,6 +74,8 @@ class CrawlRunRequest(StrictRequest):
 
 class ForecastRunRequest(StrictRequest):
     contract: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z][A-Za-z0-9._-]*$")
+    commodity_code: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    target_start_date: date
     calibrate: bool = True
     lookback_days: int | None = Field(default=None, ge=1, le=30)
     max_articles: int | None = Field(default=None, ge=1, le=50)
@@ -106,13 +107,14 @@ def _error_payload(code: str, message: str, details: dict[str, Any] | None = Non
     return {"error": {"code": code, "message": message, "details": details or {}}}
 
 
-def _serialize_commodity(item) -> dict[str, Any]:  # type: ignore[no-untyped-def]
+def _serialize_commodity(item, news_count: int) -> dict[str, Any]:  # type: ignore[no-untyped-def]
     return {
         "code": item.code,
         "name": item.name,
         "aliases": item.aliases,
         "sector": item.sector,
         "futures_prefix": item.futures_prefix,
+        "news_count": news_count,
     }
 
 
@@ -205,6 +207,8 @@ def _serialize_job(item: Job) -> dict[str, Any]:
     if item.kind == "forecast":
         payload["contract"] = item.payload.get("contract")
         payload["calibrate"] = bool(item.payload.get("calibrate", True))
+        target_days = item.payload.get("target_days")
+        payload["target_days"] = target_days if isinstance(target_days, list) else None
     return payload
 
 
@@ -350,7 +354,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/commodities", response_model=list[CommodityResponse])
     def commodities(session: Session = session_dependency) -> list[dict[str, Any]]:
-        return [_serialize_commodity(item) for item in list_commodities(session)]
+        return [_serialize_commodity(item, news_count) for item, news_count in list_commodities(session)]
 
     @app.get("/api/v1/sources", response_model=list[SourceResponse])
     def sources(session: Session = session_dependency) -> list[dict[str, Any]]:
@@ -393,10 +397,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session.commit()
         return _serialize_job(job)
 
-    @app.get("/api/v1/forecast-contracts", response_model=list[ForecastContractsResponse])
-    def forecast_contracts(session: Session = session_dependency) -> list[dict[str, Any]]:
-        return [item.serialize() for item in list_forecast_contracts(session, settings)]
-
     @app.post("/api/v1/forecast-runs", status_code=202, response_model=JobResponse)
     def create_forecast_run(
         payload: ForecastRunRequest,
@@ -413,16 +413,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 contract=payload.contract,
                 calibrate=payload.calibrate,
                 calibration_options={key: value for key, value in options.items() if value is not None},
+                commodity_code=payload.commodity_code,
+                target_start_date=payload.target_start_date,
             )
         except ForecastJobConflictError as exc:
             raise ApiError(
                 "forecast_conflict",
-                "a forecast is already queued or running for this contract",
+                "a forecast is already queued or running for this contract and target period",
                 {"existing_job_id": exc.existing_job_id},
                 status=409,
             ) from exc
         except KeyError as exc:
-            raise ApiError("contract_not_found", f"unknown forecast contract: {payload.contract}", status=404) from exc
+            raise ApiError("commodity_not_found", f"unknown forecast commodity: {exc.args[0]}", status=404) from exc
+        except ForecastSelectionError as exc:
+            raise ApiError("invalid_forecast_selection", str(exc), status=422) from exc
         session.commit()
         return _serialize_job(job)
 

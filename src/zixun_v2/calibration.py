@@ -35,7 +35,7 @@ CLOSE_FEATURE_INDEX = 3
 
 
 class ForecastLoadError(ValueError):
-    """A forecast artifact does not satisfy the three-day contract."""
+    """A forecast artifact does not satisfy the three-checkpoint contract."""
 
 
 class CalibrationError(RuntimeError):
@@ -693,7 +693,8 @@ def retrieve_articles(
 
 SYSTEM_PROMPT = """你是一名商品产业基本面分析师，擅长结合产业资讯校准技术面预测。
 
-你将收到 Kronos 对三个真实交易收盘端点的预测，以及预测起点之前可获得的产业资讯。请基于资讯做“研判 + 温和数值校准”。
+你将收到 Kronos 固定 21 根 K 线路径上第 7、14、21 根的预测节点，
+以及预测起点之前可获得的产业资讯。请基于资讯做“研判 + 温和数值校准”。
 
 规则：
 1. 只使用提供的资讯，不得编造来源或数据；资讯不足时就明说不确定。
@@ -701,7 +702,7 @@ SYSTEM_PROMPT = """你是一名商品产业基本面分析师，擅长结合产�
 3. 资讯只能影响列出的、且 target_close_at >= available_at 的收盘端点。
 4. price_echo=true 的日报/复盘主要重复预测起点前已经发生的价格变化，默认不对数值做新增调整。
 5. 同一 event_key 的跟踪报道若没有新增事实，只采用首次披露。
-6. 单日上涨概率偏移不得超过 ±0.10，单日预测收益率偏移不得超过 ±0.015。
+6. 单个预测节点的上涨概率偏移不得超过 ±0.10，预测收益率偏移不得超过 ±0.015。
 7. 严格按以下 JSON 结构返回，不要输出其他内容：
 {
   "view": "bullish | bearish | range",
@@ -746,11 +747,11 @@ def build_messages(
     ]
     for endpoint in snapshot.endpoints:
         lines.append(f"  D{endpoint.day}: {endpoint.trading_day} -> {endpoint.target_close_at_iso}")
-    lines.extend(["", "【模型三日预测】"])
+    lines.extend(["", "【模型 21 根 K 线预测（第 7 / 14 / 21 根节点）】"])
     for day in snapshot.days:
         direction = "偏多" if day.up_probability >= 0.5 else "偏空"
         lines.append(
-            f"第{day.day}日 ({day.target_close_at.isoformat(timespec='seconds')}): "
+            f"第{day.day * 7}根 ({day.target_close_at.isoformat(timespec='seconds')}): "
             f"上涨概率 {day.up_probability:.2f} ({direction}), "
             f"预测收益率 {day.predicted_return:+.2%}"
         )
@@ -800,9 +801,14 @@ def _parse_json_safely(text: str) -> dict[str, Any] | None:
     return None
 
 
-def call_llm(messages: list[dict[str, str]], config: CalibrationConfig) -> LLMResponse:
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
+def call_llm(
+    messages: list[dict[str, str]],
+    config: CalibrationConfig,
+    *,
+    api_key: str | None = None,
+) -> LLMResponse:
+    resolved_api_key = (api_key or os.getenv("OPENAI_API_KEY") or "").strip()
+    if not resolved_api_key:
         raise LLMConfigError("OPENAI_API_KEY is not configured")
     endpoint = config.base_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
@@ -812,7 +818,7 @@ def call_llm(messages: list[dict[str, str]], config: CalibrationConfig) -> LLMRe
         try:
             response = httpx.post(
                 endpoint,
-                headers={"Authorization": f"Bearer {api_key}"},
+                headers={"Authorization": f"Bearer {resolved_api_key}"},
                 json={
                     "model": config.model,
                     "messages": messages,
@@ -1131,15 +1137,16 @@ def calibrate_forecast(
         return CalibrationExecution(output_path=output_path, status="skipped", used_articles=0, skipped_reason=reason)
 
     messages = build_messages(snapshot, commodity, articles, config)
+    api_key = settings.resolved_openai_api_key()
     try:
-        response = call_llm(messages, config)
+        response = call_llm(messages, config, api_key=api_key)
         if response.parsed is None:
             retry_messages = [*messages]
             retry_messages[1] = {
                 **retry_messages[1],
                 "content": retry_messages[1]["content"] + "\n\n请只返回可解析的合法 JSON。",
             }
-            response = call_llm(retry_messages, config)
+            response = call_llm(retry_messages, config, api_key=api_key)
         if response.parsed is None:
             raise CalibrationParseError("LLM returned invalid JSON twice")
         result = apply_calibration(

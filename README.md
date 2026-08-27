@@ -1,8 +1,9 @@
 # zixun_v2
 
 本项目从空 SQLite 数据库开始，采集公开的大宗商品资讯，并通过 FastAPI、单并发 Worker
-和 React 研判台提供本机浏览与调度。v2 不迁移或修改 v1 数据库；预测任务会以只读方式调用
-v1 已验证的 Kronos 入口与 K 线文件，而资讯检索、LLM 校准和所有新产物均归 v2 管理。
+和 React 研判台提供本机浏览与调度。项目使用独立数据库、K 线缓存和 Kronos 运行时；首次
+预测时自动下载模型权重到 v2 的 `data/models/kronos/`。资讯检索、LLM 校准和所有产物均归
+v2 管理，不依赖相邻项目。
 
 ## 快速开始
 
@@ -41,7 +42,7 @@ YAML  ──同步──> SQLite (WAL) <──HTTP── React 研判台
                       │
       东方财富 / 100ppi / Fixture SourceAdapter
                       │
-                      └── v1 Kronos（只读 K 线 + 预测运行环境）
+                      └── v2 Kronos（自动下载并缓存权重）
 ```
 
 `React` 只调用 `/api/v1`，不读取 SQLite、YAML，也不启动子进程。所有站点细节被
@@ -69,11 +70,10 @@ YAML  ──同步──> SQLite (WAL) <──HTTP── React 研判台
 .venv/bin/zixun-v2 worker --once
 .venv/bin/zixun-v2 worker
 
-# 列出可预测合约，并入队“预测 + v2 资讯校准”任务
-.venv/bin/zixun-v2 forecast contracts
-.venv/bin/zixun-v2 forecast enqueue --contract rb2609
+# 入队“预测 + v2 资讯校准”任务（需配置 ZIXUN_KLINE_HOST）
+.venv/bin/zixun-v2 forecast enqueue --commodity rebar --contract rb2609 --target-start-date 2026-08-26
 # 只执行 Kronos 预测，不调用 LLM 校准
-.venv/bin/zixun-v2 forecast enqueue --contract rb2609 --without-calibration
+.venv/bin/zixun-v2 forecast enqueue --commodity rebar --contract rb2609 --target-start-date 2026-08-26 --without-calibration
 
 # 仅在明确要求时清理原始页面
 .venv/bin/zixun-v2 raw prune --before 2026-01-01T00:00:00+00:00
@@ -132,23 +132,31 @@ YAML 是结构配置的唯一真源。同步时会更新配置快照及 `config_
 
 SQLite 启用 WAL、foreign keys、busy timeout 和 FTS5 `trigram` 全文检索。
 
-## 三日预测与资讯校准
+## 21 根 K 线预测与资讯校准
 
-在 UI 的“预测”页选择合约后，或用 `forecast enqueue` 命令入队。Worker 会按顺序完成：
+在 UI 的“预测”页依次选择板块、品种、具体合约和预测起点后，系统固定预测连续 21 根
+K 线，并显示该品种已收录的去重资讯数量；历史日期可回放，预测起点最多可选到今天之后第三个工作日。也可用
+`forecast enqueue --commodity … --contract … --target-start-date YYYY-MM-DD` 入队。Worker 会按顺序完成：
 
-1. 在配置的 v1 Kronos 环境中，从本地 provider JSON 生成三日预测产物；
-2. 读取 v2 SQLite 中与合约品种匹配的资讯；
-3. 只保留 `published_at` 存在且 `available_at <= forecast_origin` 的资讯，并按真实
+1. 若预测起点触及今天或未来，则通过行情 TCP 服务的“最新数据”模式查询；完全历史回放才固定查询终点。
+   每次请求包含 `ZIXUN_KLINE_HISTORY_BARS` 根预测起点之前的历史，加上 21 根预测路径余量，并原子写入 `data/kline/`；行情服务失败时使用
+   v2 自有缓存；
+2. 将本次内存中的 provider JSON 和预测起点传给 v2 自带的 Kronos bridge；若权重尚未缓存，默认自动下载；
+3. 读取 v2 SQLite 中与合约品种匹配的资讯；
+4. 只保留 `published_at` 存在且 `available_at <= forecast_origin` 的资讯，并按真实
    `target_close_at` 判断每条资讯可影响的端点；
-4. 调用 OpenAI 兼容 LLM 进行研判，再将单日概率偏移裁剪到 ±10pp、收益率偏移裁剪到 ±1.5%；
-5. 写入 `data/forecasts/<任务 ID>/forecast_result.json`、`calibration.json` 和图表。
+5. 调用 OpenAI 兼容 LLM 进行研判，再将每个 7 根 K 线校准节点的概率偏移裁剪到 ±10pp、收益率偏移裁剪到 ±1.5%；
+6. 写入 `data/forecasts/<任务 ID>/forecast_result.json`、`calibration.json` 和图表。图中保留预测起点前
+   约 500 根历史收盘走势；已有实际行情用黑线绘制，尚未发生的目标区间只绘制 Kronos 预测与
+   （如启用且可用）资讯校准走势。
 
 没有可用资讯是成功但跳过校准的结果；LLM 未配置、网络失败或返回非法结构时保留并写出原始
-预测值，任务标为 `partial`，不会伪造校准。校准从不读取 v1 的资讯库。
+预测值，任务标为 `partial`，不会伪造校准。校准只读取 v2 自有资讯库。
 
-默认桥接路径是相邻的 `/Users/eurus/Code/zixun`：其 `.venv/bin/python` 和 `kline_data/`
-仅被读取。其他机器可在 `.env` 中设置 `ZIXUN_FORECAST_PROJECT_DIR`、
-`ZIXUN_FORECAST_PYTHON` 与 `ZIXUN_KLINE_DIR`；LLM 密钥只通过 `OPENAI_API_KEY` 提供。
+Kronos 使用当前 v2 Python 环境，权重默认缓存于 `data/models/kronos/`；可设置
+`ZIXUN_KRONOS_CACHE_DIR` 和 `ZIXUN_KRONOS_LOCAL_FILES_ONLY`。新 K 线查询需在 `.env` 中设置
+`ZIXUN_KLINE_HOST`（端口默认 `8891`），可按需设置 `ZIXUN_KLINE_CYCLE_TYPE`、
+`ZIXUN_KLINE_HISTORY_BARS` 和 `ZIXUN_KLINE_CACHE_DIR`；LLM 密钥只通过 `OPENAI_API_KEY` 提供。
 `CALIBRATION_*`（例如 `CALIBRATION_MODEL`、`CALIBRATION_LOOKBACK_DAYS`）可覆盖
 `config/calibration.yaml` 的运行参数。
 
@@ -159,7 +167,7 @@ SQLite 启用 WAL、foreign keys、busy timeout 和 FTS5 `trigram` 全文检索�
 - `GET /health`、`GET /overview`、`GET /commodities`、`GET /sources`
 - `PATCH /sources/{id}`（仅 `enabled`）
 - `POST /crawl-runs`、`GET /jobs`、`GET /jobs/{id}`、`GET /jobs/{id}/events`
-- `GET /forecast-contracts`、`GET/POST /forecast-runs`、
+- `GET/POST /forecast-runs`（`POST` 传入 `commodity_code`、`contract`、`target_start_date`），
   `GET /forecast-runs/{id}`、`GET /forecast-runs/{id}/result`、`GET /forecast-runs/{id}/plot`
 - `GET /articles`、`GET /articles/facets`、`GET /articles/{id}`
 - `GET/POST/PATCH/DELETE /schedules`

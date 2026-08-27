@@ -1,32 +1,33 @@
-"""v1 Kronos bridge plus v2-owned forecast job and artifact helpers.
-
-The prediction engine stays in the established v1 environment because it owns
-the model package and cached weights. v2 only invokes that explicit entry point
-from its worker, writes artifacts under its own data directory, and never lets
-the web client spawn a process. News retrieval and calibration remain in
-``zixun_v2.calibration`` and therefore use only the v2 database.
-"""
+"""Kronos forecast bridge and v2-owned forecast job/artifact helpers."""
 from __future__ import annotations
 
 import json
+import re
 import subprocess
+import sys
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from zixun_v2.calibration import ForecastLoadError, ForecastSnapshot, load_forecast
+from zixun_v2.calibration import ForecastLoadError, ForecastSnapshot, extract_contract_prefix, load_forecast
 from zixun_v2.jobs import ACTIVE_JOB_STATUSES, JobConflictError, JobNotFoundError, JobService
+from zixun_v2.kline_client import KlineClient, KlineClientError
 from zixun_v2.models import Commodity, Job
-from zixun_v2.settings import Settings
+from zixun_v2.settings import SHANGHAI, Settings
+
+_CONTRACT_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9._-]*$")
+_FORECAST_TARGET_BAR_ALLOWANCE = 21
+_FORECAST_QUERY_END_TIME = 150000
 
 
 class ForecastJobConflictError(JobConflictError):
-    """The same contract already has a queued or running forecast."""
+    """The same contract and selected target period is already active."""
 
 
 class ForecastJobNotFoundError(JobNotFoundError):
@@ -40,21 +41,48 @@ class ForecastExecutionError(RuntimeError):
         self.log_tail = log_tail
 
 
-@dataclass(frozen=True)
-class ForecastContract:
-    contract: str
-    commodity_code: str | None
-    commodity_name: str | None
-    bars: int
-    input_path: Path
+class ForecastSelectionError(ValueError):
+    """The selected sector, commodity, and contract do not agree."""
 
-    def serialize(self) -> dict[str, Any]:
-        return {
-            "contract": self.contract,
-            "commodity_code": self.commodity_code,
-            "commodity_name": self.commodity_name,
-            "bars": self.bars,
+
+@dataclass(frozen=True)
+class FetchedKline:
+    """One in-memory K-line response for a forecast job.
+
+    The payload is passed directly to the Kronos bridge.  Fresh responses are
+    additionally cached under v2's ``data/kline``; the optional source path is
+    audit metadata only and never becomes a prediction input path.
+    """
+
+    contract: str
+    payload: dict[str, Any]
+    bars: int
+    requested_bars: int
+    cycle_type: int
+    source: str
+    cache_path: Path | None = None
+    fallback_path: Path | None = None
+    provider_error: str | None = None
+    end_date: int = 0
+    end_time: int = 0
+
+    def stats(self) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "kline_source": self.source,
+            "kline_bars": self.bars,
+            "kline_requested_bars": self.requested_bars,
+            "kline_cycle_type": self.cycle_type,
         }
+        if self.cache_path is not None:
+            result["kline_cache_file"] = self.cache_path.name
+        if self.fallback_path is not None:
+            result["kline_fallback_file"] = self.fallback_path.name
+        if self.provider_error:
+            result["kline_provider_error"] = self.provider_error
+        if self.end_date:
+            result["kline_end_date"] = self.end_date
+            result["kline_end_time"] = self.end_time
+        return result
 
 
 @dataclass(frozen=True)
@@ -76,56 +104,377 @@ class PredictionExecution:
         }
 
 
-def _read_contract_file(path: Path) -> tuple[str, int] | None:
+def _normalise_contract(contract: str) -> str:
+    value = contract.strip()
+    if not _CONTRACT_PATTERN.fullmatch(value):
+        raise ForecastSelectionError(
+            "contract must start with a letter and contain only letters, digits, '.', '_' or '-'"
+        )
+    return value
+
+
+def _following_trading_days(start: date, count: int) -> tuple[date, ...]:
+    """Return weekday trading days strictly after ``start``.
+
+    The quote provider is the authority for historical exchange closures.  We
+    use the weekday calendar only to constrain near-future selections before a
+    market session exists in the provider data.
+    """
+
+    days: list[date] = []
+    cursor = start
+    while len(days) < count:
+        cursor += timedelta(days=1)
+        if cursor.weekday() < 5:
+            days.append(cursor)
+    return tuple(days)
+
+
+def _three_weekdays_starting_on(start: date) -> tuple[date, date, date]:
+    if start.weekday() >= 5:
+        raise ForecastSelectionError("target_start_date must be a weekday trading day")
+    following = _following_trading_days(start, 2)
+    return (start, following[0], following[1])
+
+
+def forecast_target_days(
+    target_start_date: date | str,
+    *,
+    today: date | None = None,
+) -> tuple[str, str, str]:
+    """Validate a selected start and return bounded request-window weekdays.
+
+    The model itself always forecasts 21 bars.  Three weekdays are retained
+    only to bound a historical provider query and preserve the job payload
+    shape used by existing API consumers.  A user may replay historical dates;
+    the selected start may be no farther than the third trading weekday after
+    today's Shanghai date.
+    """
+
+    if isinstance(target_start_date, str):
+        try:
+            selected = date.fromisoformat(target_start_date)
+        except ValueError as exc:
+            raise ForecastSelectionError("target_start_date must use YYYY-MM-DD") from exc
+    else:
+        selected = target_start_date
+    anchor = today or datetime.now(SHANGHAI).date()
+    maximum_target = _following_trading_days(anchor, 3)[-1]
+    if selected > maximum_target:
+        raise ForecastSelectionError(
+            "the target start cannot be later than the third trading day after today "
+            f"({maximum_target.isoformat()})"
+        )
+    days = _three_weekdays_starting_on(selected)
+    return tuple(value.isoformat() for value in days)  # type: ignore[return-value]
+
+
+def forecast_kline_request_window(
+    target_days: Sequence[str],
+    *,
+    context_bars: int,
+    today: date | None = None,
+) -> tuple[int, int, int]:
+    """Build a bounded K-line query for a fixed 21-bar forecast horizon.
+
+    The response needs the requested history before the first target day plus
+    21 target bars. Queries whose
+    target reaches today use the provider's ``EndDate=0`` latest-data mode:
+    this provider returns an empty payload when asked for a future end date.
+    Fully historical replays retain an explicit endpoint so their actual bars
+    remain reproducible.
+    """
+
+    if context_bars < 1:
+        raise ForecastSelectionError("K-line history bar count must be positive")
+    if len(target_days) != 3:
+        raise ForecastSelectionError("forecast job has no valid target request window")
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        parsed_days = tuple(date.fromisoformat(value) for value in target_days)
+    except ValueError as exc:
+        raise ForecastSelectionError("forecast job has an invalid target request window") from exc
+    if parsed_days[-1] >= (today or datetime.now(SHANGHAI).date()):
+        return (context_bars + _FORECAST_TARGET_BAR_ALLOWANCE, 0, 0)
+    endpoint = parsed_days[-1]
+    return (
+        context_bars + _FORECAST_TARGET_BAR_ALLOWANCE,
+        int(endpoint.strftime("%Y%m%d")),
+        _FORECAST_QUERY_END_TIME,
+    )
+
+
+def _commodity_for_selection(session: Session, *, contract: str, commodity_code: str) -> Commodity:
+    commodity = session.get(Commodity, commodity_code)
+    if commodity is None or not commodity.configured:
+        raise KeyError(commodity_code)
+    prefix = extract_contract_prefix(contract)
+    if not prefix or prefix != commodity.futures_prefix:
+        raise ForecastSelectionError(
+            f"contract {contract!r} does not match selected commodity {commodity.name} ({commodity.futures_prefix})"
+        )
+    return commodity
+
+
+def kline_cache_path(settings: Settings, contract: str, *, end_date: int = 0) -> Path:
+    if end_date < 0:
+        raise ForecastSelectionError("K-line end date must be non-negative")
+    suffix = f"_{end_date:08d}" if end_date else ""
+    return settings.resolved_kline_cache_dir() / f"kline_{_normalise_contract(contract).lower()}{suffix}.json"
+
+
+def _validate_kline_payload(
+    payload: Mapping[str, Any],
+    contract: str,
+    *,
+    cycle_type: int | None = None,
+) -> tuple[dict[str, Any], str, int]:
+    returned_contract = str(payload.get("Ins") or contract).strip()
+    if returned_contract.lower() != contract.lower():
+        raise ForecastExecutionError(
+            "kline_contract_mismatch",
+            f"K-line payload returned {returned_contract!r} for requested contract {contract!r}",
+        )
+    records = payload.get("data")
+    if not isinstance(records, list) or not records:
+        raise ForecastExecutionError("kline_empty", f"K-line payload contains no bars for {contract}")
+    if not all(isinstance(record, Mapping) for record in records):
+        raise ForecastExecutionError("kline_invalid_payload", "K-line payload contains a non-object bar record")
+    raw_cycle_type = payload.get("Ty")
+    if raw_cycle_type is not None:
+        try:
+            returned_cycle_type = int(raw_cycle_type)
+        except (TypeError, ValueError) as exc:
+            raise ForecastExecutionError("kline_invalid_payload", "K-line payload has an invalid cycle type") from exc
+        if cycle_type is not None and returned_cycle_type != cycle_type:
+            raise ForecastExecutionError(
+                "kline_cycle_mismatch",
+                f"K-line payload returned cycle type {returned_cycle_type} for requested cycle type {cycle_type}",
+            )
+    normalized = dict(payload)
+    normalized["Ins"] = returned_contract
+    return normalized, returned_contract, len(records)
+
+
+def _read_kline_payload(
+    path: Path,
+    contract: str,
+    *,
+    cycle_type: int | None = None,
+) -> tuple[dict[str, Any], str, int] | None:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    if not isinstance(payload, Mapping):
+    if not isinstance(raw, Mapping):
         return None
-    data = payload.get("data")
-    if not isinstance(data, list) or not data:
+    try:
+        return _validate_kline_payload(raw, contract, cycle_type=cycle_type)
+    except ForecastExecutionError:
         return None
-    contract = str(payload.get("Ins") or path.stem.removeprefix("kline_")).strip()
-    return (contract, len(data)) if contract else None
 
 
-def list_forecast_contracts(session: Session, settings: Settings) -> list[ForecastContract]:
-    """Return valid local provider payloads without exposing their filesystem paths."""
+def _record_timestamp(record: Mapping[str, Any]) -> datetime | None:
+    """Parse the provider's calendar timestamp when it is present."""
 
-    by_prefix = {
-        commodity.futures_prefix: commodity
-        for commodity in session.scalars(select(Commodity).where(Commodity.configured.is_(True))).all()
-    }
-    directory = settings.resolved_kline_dir()
-    if not directory.is_dir():
-        return []
-    contracts: list[ForecastContract] = []
-    for path in sorted(directory.glob("kline_*.json")):
-        parsed = _read_contract_file(path)
-        if parsed is None:
+    raw_day = record.get("TeD")
+    raw_time = record.get("T")
+    if raw_day is None or raw_time is None:
+        return None
+    try:
+        day = f"{int(str(raw_day).strip()):08d}"
+        return datetime.strptime(f"{day} {str(raw_time).strip()}", "%Y%m%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return None
+
+
+def _window_kline_payload(
+    payload: Mapping[str, Any],
+    *,
+    requested_bars: int,
+    end_date: int,
+    end_time: int,
+) -> dict[str, Any] | None:
+    """Keep only the bounded point-in-time window relevant to one forecast."""
+
+    records = payload.get("data")
+    if not isinstance(records, list):
+        return None
+    selected = [record for record in records if isinstance(record, Mapping)]
+    if end_date:
+        try:
+            endpoint = datetime.strptime(f"{end_date:08d} {end_time:06d}", "%Y%m%d %H%M%S")
+        except ValueError as exc:
+            raise ForecastSelectionError("K-line query end date or time is invalid") from exc
+        dated_records = [(record, _record_timestamp(record)) for record in selected]
+        # Minimal test fixtures and malformed legacy data may not carry a
+        # calendar date. In that case retain their ordering and let the bridge
+        # validate the full record shape; valid provider data is always cut at
+        # the selected endpoint to prevent future leakage.
+        if any(timestamp is not None for _, timestamp in dated_records):
+            selected = [
+                record
+                for record, timestamp in dated_records
+                if timestamp is not None and timestamp <= endpoint
+            ]
+    if not selected:
+        return None
+    windowed = dict(payload)
+    windowed["data"] = selected[-requested_bars:]
+    return windowed
+
+
+def _write_kline_cache(path: Path, payload: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        staged.write_text(json.dumps(dict(payload), ensure_ascii=False), encoding="utf-8")
+        staged.replace(path)
+    except OSError as exc:
+        staged.unlink(missing_ok=True)
+        raise ForecastExecutionError(
+            "kline_cache_write_failed",
+            f"cannot save K-line cache {path.name}: {exc}",
+        ) from exc
+
+
+def _fallback_kline(
+    settings: Settings,
+    *,
+    contract: str,
+    requested_bars: int,
+    cycle_type: int,
+    provider_error: str | None,
+    end_date: int,
+    end_time: int,
+) -> FetchedKline | None:
+    cache_path = kline_cache_path(settings, contract, end_date=end_date)
+    generic_cache_path = kline_cache_path(settings, contract)
+    cache_candidates = (
+        (cache_path,) if cache_path == generic_cache_path else (cache_path, generic_cache_path)
+    )
+    for candidate_path in cache_candidates:
+        cached = _read_kline_payload(candidate_path, contract, cycle_type=cycle_type)
+        if cached is None:
             continue
-        contract, bars = parsed
-        prefix = "".join(character for character in contract.lower() if character.isalpha())
-        commodity = by_prefix.get(prefix)
-        contracts.append(
-            ForecastContract(
-                contract=contract,
-                commodity_code=commodity.code if commodity else None,
-                commodity_name=commodity.name if commodity else None,
-                bars=bars,
-                input_path=path.resolve(),
-            )
+        raw_payload, _, _ = cached
+        payload = _window_kline_payload(
+            raw_payload,
+            requested_bars=requested_bars,
+            end_date=end_date,
+            end_time=end_time,
         )
-    return sorted(contracts, key=lambda item: (item.commodity_name or "~", item.contract))
+        if payload is None:
+            continue
+        payload, returned_contract, bars = _validate_kline_payload(payload, contract, cycle_type=cycle_type)
+        if candidate_path != cache_path:
+            _write_kline_cache(cache_path, payload)
+        return FetchedKline(
+            contract=returned_contract,
+            payload=payload,
+            bars=bars,
+            requested_bars=requested_bars,
+            cycle_type=cycle_type,
+            source="v2_cache",
+            cache_path=cache_path,
+            fallback_path=candidate_path,
+            provider_error=provider_error,
+            end_date=end_date,
+            end_time=end_time,
+        )
+    return None
 
 
-def resolve_forecast_contract(session: Session, settings: Settings, contract: str) -> ForecastContract:
-    normalised = contract.strip().lower()
-    for candidate in list_forecast_contracts(session, settings):
-        if candidate.contract.lower() == normalised:
-            return candidate
-    raise KeyError(contract)
+def fetch_kline_by_count(
+    settings: Settings,
+    *,
+    contract: str,
+    query_bars: int | None = None,
+    cycle_type: int | None = None,
+    end_date: int = 0,
+    end_time: int = 0,
+) -> FetchedKline:
+    """Fetch a bounded point-in-time history from the provider or v2 cache."""
+
+    normalised_contract = _normalise_contract(contract)
+    requested_bars = settings.kline_history_bars if query_bars is None else query_bars
+    if requested_bars < 1 or end_date < 0 or end_time < 0:
+        raise ForecastSelectionError("K-line query values must be non-negative and bar count must be positive")
+    actual_cycle_type = settings.kline_cycle_type if cycle_type is None else cycle_type
+    live_error: str | None = None
+    if settings.kline_host:
+        request_id = uuid.uuid4().int & 0x7FFFFFFF
+        if request_id == 0:
+            request_id = 1
+        try:
+            with KlineClient(
+                settings.kline_host,
+                settings.kline_port,
+                timeout_seconds=settings.kline_timeout_seconds,
+                max_response_bytes=settings.kline_max_response_bytes,
+            ) as client:
+                response = client.request_history_by_count(
+                    request_id,
+                    normalised_contract,
+                    cycle_type=actual_cycle_type,
+                    query_count=requested_bars,
+                    end_date=end_date,
+                    end_time=end_time,
+                )
+            payload, _, _ = _validate_kline_payload(
+                response,
+                normalised_contract,
+                cycle_type=actual_cycle_type,
+            )
+            payload = _window_kline_payload(
+                payload,
+                requested_bars=requested_bars,
+                end_date=end_date,
+                end_time=end_time,
+            )
+            if payload is None:
+                raise ForecastExecutionError(
+                    "kline_empty",
+                    f"K-line payload contains no bars on or before the selected endpoint for {normalised_contract}",
+                )
+            payload, returned_contract, bars = _validate_kline_payload(
+                payload,
+                normalised_contract,
+                cycle_type=actual_cycle_type,
+            )
+            cache_path = kline_cache_path(settings, normalised_contract, end_date=end_date)
+            _write_kline_cache(cache_path, payload)
+            return FetchedKline(
+                contract=returned_contract,
+                payload=payload,
+                bars=bars,
+                requested_bars=requested_bars,
+                cycle_type=actual_cycle_type,
+                source="provider",
+                cache_path=cache_path,
+                end_date=end_date,
+                end_time=end_time,
+            )
+        except (KlineClientError, ValueError, ForecastExecutionError) as exc:
+            live_error = str(exc)
+    else:
+        live_error = "K-line provider is not configured"
+
+    fallback = _fallback_kline(
+        settings,
+        contract=normalised_contract,
+        requested_bars=requested_bars,
+        cycle_type=actual_cycle_type,
+        provider_error=live_error,
+        end_date=end_date,
+        end_time=end_time,
+    )
+    if fallback is not None:
+        return fallback
+    raise ForecastExecutionError(
+        "kline_fetch_failed",
+        "failed to fetch K-line history for "
+        f"{normalised_contract}; no v2 cache is available: {live_error}",
+    )
 
 
 def artifact_dir(settings: Settings, job: Job) -> Path:
@@ -157,16 +506,28 @@ class ForecastJobService:
         self,
         *,
         contract: str,
+        commodity_code: str,
+        target_start_date: date | str,
         calibrate: bool = True,
         requested_by: str = "api",
         calibration_options: Mapping[str, Any] | None = None,
     ) -> Job:
-        candidate = resolve_forecast_contract(self.session, self.settings, contract)
+        normalised_contract = _normalise_contract(contract)
+        commodity = _commodity_for_selection(
+            self.session,
+            contract=normalised_contract,
+            commodity_code=commodity_code,
+        )
+        target_days = forecast_target_days(target_start_date)
         active = self.session.scalars(
             select(Job).where(Job.kind == "forecast", Job.status.in_(ACTIVE_JOB_STATUSES)).order_by(Job.created_at)
         ).all()
         for job in active:
-            if str(job.payload.get("contract") or "").lower() == candidate.contract.lower():
+            existing_target_days = job.payload.get("target_days")
+            if (
+                str(job.payload.get("contract") or "").lower() == normalised_contract.lower()
+                and existing_target_days == list(target_days)
+            ):
                 raise ForecastJobConflictError(job.id)
         job = Job(
             id=str(uuid.uuid4()),
@@ -178,10 +539,13 @@ class ForecastJobService:
             status="queued",
             requested_by=requested_by,
             payload={
-                "contract": candidate.contract,
-                "input_path": str(candidate.input_path),
+                "contract": normalised_contract,
                 "calibrate": calibrate,
                 "calibration_options": dict(calibration_options or {}),
+                "commodity_code": commodity.code,
+                "sector": commodity.sector,
+                "target_start_date": target_days[0],
+                "target_days": list(target_days),
             },
             stats={},
         )
@@ -190,8 +554,12 @@ class ForecastJobService:
             job,
             "info",
             "forecast_queued",
-            f"forecast for {candidate.contract} queued",
-            {"contract": candidate.contract, "calibrate": calibrate},
+            f"forecast for {normalised_contract} queued",
+            {
+                "contract": normalised_contract,
+                "calibrate": calibrate,
+                "target_days": list(target_days),
+            },
         )
         self.session.flush()
         return job
@@ -216,41 +584,45 @@ def _tail_output(completed: subprocess.CompletedProcess[str], *, limit: int = 60
     return text[-limit:]
 
 
-def run_prediction(settings: Settings, job: Job) -> PredictionExecution:
-    """Run v1's supported Kronos entry point into a v2-owned artifact directory."""
+def run_prediction(
+    settings: Settings,
+    job: Job,
+    kline_payload: Mapping[str, Any],
+) -> PredictionExecution:
+    """Run the live Kronos bridge with this job's transient provider payload."""
 
-    input_path = Path(str(job.payload.get("input_path") or ""))
-    project_dir = settings.resolved_forecast_project_dir()
-    python = settings.resolved_forecast_python()
-    if not input_path.is_file():
-        raise ForecastExecutionError("kline_not_found", f"K-line input does not exist: {input_path}")
-    if not project_dir.is_dir() or not (project_dir / "kronos" / "prediction_3day_json.py").is_file():
-        raise ForecastExecutionError(
-            "forecast_backend_missing",
-            f"v1 Kronos entry point is unavailable under {project_dir}",
-        )
+    python = Path(sys.executable)
+    bridge = Path(__file__).with_name("kronos_live_forecast.py")
+    target_start = job.payload.get("target_start_date")
+    if not isinstance(target_start, str):
+        target_days = job.payload.get("target_days")
+        target_start = target_days[0] if isinstance(target_days, list) and target_days else None
+    if not isinstance(target_start, str):
+        raise ForecastExecutionError("forecast_target_invalid", "forecast job has no valid target start")
     if not python.is_file():
-        raise ForecastExecutionError("forecast_python_missing", f"forecast Python does not exist: {python}")
+        raise ForecastExecutionError("forecast_runtime_missing", f"forecast runtime does not exist: {python}")
+    if not bridge.is_file():
+        raise ForecastExecutionError("forecast_bridge_missing", f"live forecast bridge is missing: {bridge}")
 
     paths = artifact_paths(settings, job)
     paths["directory"].mkdir(parents=True, exist_ok=True)
     command = (
         str(python),
-        "-m",
-        "kronos.prediction_3day_json",
-        "--input",
-        str(input_path),
+        str(bridge),
         "--output-dir",
         str(paths["directory"]),
+        "--target-start",
+        target_start,
         "--device",
         settings.kronos_device,
     )
     try:
         completed = subprocess.run(
             command,
-            cwd=project_dir,
+            cwd=Path(__file__).resolve().parents[2],
             capture_output=True,
             text=True,
+            input=json.dumps(dict(kline_payload), ensure_ascii=False),
             timeout=settings.forecast_timeout_seconds,
             check=False,
         )
@@ -268,13 +640,13 @@ def run_prediction(settings: Settings, job: Job) -> PredictionExecution:
     if completed.returncode != 0:
         raise ForecastExecutionError(
             "prediction_failed",
-            f"v1 Kronos exited with status {completed.returncode}",
+            f"Kronos exited with status {completed.returncode}",
             log_tail=log_tail,
         )
     if not paths["forecast_result"].is_file():
         raise ForecastExecutionError(
             "forecast_artifact_missing",
-            "v1 Kronos succeeded without forecast_result.json",
+            "Kronos succeeded without forecast_result.json",
             log_tail=log_tail,
         )
     return PredictionExecution(
@@ -288,36 +660,30 @@ def run_prediction(settings: Settings, job: Job) -> PredictionExecution:
 
 
 def render_calibrated_plot(settings: Settings, job: Job) -> str | None:
-    """Ask v1's plot-only renderer to overlay v2's calibration artifact.
-
-    The renderer is pure-artifact code: it never connects to v1's article DB.
-    Failure is intentionally non-fatal because the JSON calibration remains the
-    source of truth.
-    """
+    """Overlay calibration using the v2 live-forecast bridge's artifact renderer."""
 
     paths = artifact_paths(settings, job)
     if not paths["forecast_result"].is_file() or not paths["calibration"].is_file():
         return "forecast or calibration artifact is missing"
-    python = settings.resolved_forecast_python()
-    project_dir = settings.resolved_forecast_project_dir()
-    if not python.is_file() or not project_dir.is_dir():
-        return "v1 forecast environment is unavailable for calibrated plot rendering"
+    python = Path(sys.executable)
+    bridge = Path(__file__).with_name("kronos_live_forecast.py")
+    if not python.is_file() or not bridge.is_file():
+        return "forecast environment is unavailable for calibrated plot rendering"
     staged = paths["plot"].with_name(f".{paths['plot'].stem}.calibrating{paths['plot'].suffix}")
     command = (
         str(python),
-        "-c",
-        (
-            "from calibration.forecast_plot import render_calibrated_forecast_plot; "
-            "import sys; render_calibrated_forecast_plot(sys.argv[1], sys.argv[2], sys.argv[3])"
-        ),
+        str(bridge),
+        "--render-forecast",
         str(paths["forecast_result"]),
+        "--calibration",
         str(paths["calibration"]),
+        "--output",
         str(staged),
     )
     try:
-        completed = subprocess.run(command, cwd=project_dir, capture_output=True, text=True, timeout=120, check=False)
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
         if completed.returncode != 0 or not staged.is_file():
-            return _tail_output(completed) or "v1 calibrated plot renderer failed"
+            return _tail_output(completed) or "Kronos calibrated plot renderer failed"
         staged.replace(paths["plot"])
         return None
     except (OSError, subprocess.TimeoutExpired) as exc:

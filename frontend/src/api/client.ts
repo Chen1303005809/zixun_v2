@@ -7,7 +7,6 @@ import type {
   CommodityResponse,
   CrawlRunRequest,
   ErrorResponse,
-  ForecastContractsResponse,
   ForecastResultResponse,
   ForecastRunRequest,
   HealthResponse,
@@ -71,8 +70,6 @@ export const api = {
       .then((result) => unwrap<SourceResponse>(result)),
   createCrawlRun: (body: CrawlRunRequest) =>
     client.POST('/api/v1/crawl-runs', { body }).then((result) => unwrap<JobResponse>(result)),
-  forecastContracts: (signal?: AbortSignal) =>
-    client.GET('/api/v1/forecast-contracts', { signal }).then((result) => unwrap<ForecastContractsResponse[]>(result)),
   forecastRuns: (page = 1, pageSize = 20, signal?: AbortSignal) =>
     client
       .GET('/api/v1/forecast-runs', { params: { query: { page, page_size: pageSize } }, signal })

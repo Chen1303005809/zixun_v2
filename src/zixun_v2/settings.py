@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import sys
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -30,16 +30,33 @@ class Settings(BaseSettings):
     api_host: str = "127.0.0.1"
     api_port: int = 8000
     frontend_dist_dir: Path = Path("frontend/dist")
-    # Forecasting reuses the stable Kronos entry point from the sibling v1
-    # project. It is read-only from v2's perspective: all generated artifacts
-    # live below v2's data directory and calibration always queries v2's DB.
-    forecast_project_dir: Path = REPOSITORY_ROOT.parent / "zixun"
-    forecast_python: Path | None = None
-    kline_dir: Path | None = None
+    # Kronos is a native v2 dependency. Weights are downloaded on first use
+    # and kept in this project's data directory.
+    kronos_cache_dir: Path = Path("data/models/kronos")
+    kronos_local_files_only: bool = False
+    kline_cache_dir: Path | None = None
+    kline_host: str | None = None
+    kline_port: int = Field(default=8891, ge=1, le=65535)
+    kline_timeout_seconds: float = Field(default=20.0, gt=0, le=300)
+    # Cycle type 2 is the hourly/intraday feed used by the Kronos bridge.
+    # Cycle type 3 returns one daily bar and cannot supply a session path.
+    kline_cycle_type: int = Field(default=2, ge=0, le=100)
+    # Kronos receives a 256-bar model context. Keep a modest pre-target
+    # history for its input and for rendering the chart, rather than fetching
+    # the provider's old 4,000-bar default for every prediction. Forecast
+    # requests reserve 21 bars for the fixed prediction horizon.
+    kline_history_bars: int = Field(default=500, ge=256, le=2_000)
+    kline_max_response_bytes: int = Field(default=64 * 1024 * 1024, ge=1024, le=512 * 1024 * 1024)
     forecast_output_dir: Path = Path("data/forecasts")
     kronos_device: str = "auto"
     forecast_timeout_seconds: int = 1800
     calibration_config_path: Path = Path("config/calibration.yaml")
+    # This deliberately accepts the conventional key name from the same .env
+    # file as v2 settings, while keeping the secret masked in model reprs.
+    openai_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("OPENAI_API_KEY", "ZIXUN_OPENAI_API_KEY"),
+    )
 
     def resolved_data_dir(self) -> Path:
         return self._resolve(self.data_dir)
@@ -56,25 +73,22 @@ class Settings(BaseSettings):
             return self.database_url
         return f"{prefix}{self._resolve(database_path)}"
 
-    def resolved_forecast_project_dir(self) -> Path:
-        return self._resolve(self.forecast_project_dir)
+    def resolved_kronos_cache_dir(self) -> Path:
+        return self._resolve(self.kronos_cache_dir)
 
-    def resolved_forecast_python(self) -> Path:
-        if self.forecast_python is not None:
-            return self._resolve(self.forecast_python)
-        v1_python = self.resolved_forecast_project_dir() / ".venv" / "bin" / "python"
-        return v1_python if v1_python.exists() else Path(sys.executable)
-
-    def resolved_kline_dir(self) -> Path:
-        if self.kline_dir is not None:
-            return self._resolve(self.kline_dir)
-        return self.resolved_forecast_project_dir() / "kline_data"
+    def resolved_kline_cache_dir(self) -> Path:
+        if self.kline_cache_dir is not None:
+            return self._resolve(self.kline_cache_dir)
+        return self.resolved_data_dir() / "kline"
 
     def resolved_forecast_output_dir(self) -> Path:
         return self._resolve(self.forecast_output_dir)
 
     def resolved_calibration_config_path(self) -> Path:
         return self._resolve(self.calibration_config_path)
+
+    def resolved_openai_api_key(self) -> str | None:
+        return self.openai_api_key.get_secret_value() if self.openai_api_key is not None else None
 
     def resolved_frontend_dist_dir(self) -> Path:
         return self._resolve(self.frontend_dist_dir)
@@ -86,6 +100,8 @@ class Settings(BaseSettings):
     def ensure_directories(self) -> None:
         self.resolved_data_dir().mkdir(parents=True, exist_ok=True)
         (self.resolved_data_dir() / "raw").mkdir(parents=True, exist_ok=True)
+        self.resolved_kline_cache_dir().mkdir(parents=True, exist_ok=True)
+        self.resolved_kronos_cache_dir().mkdir(parents=True, exist_ok=True)
         self.resolved_forecast_output_dir().mkdir(parents=True, exist_ok=True)
         (REPOSITORY_ROOT / "logs").mkdir(parents=True, exist_ok=True)
 

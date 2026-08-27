@@ -30,6 +30,7 @@ class CommodityResponse(ResponseModel):
     aliases: list[str]
     sector: str
     futures_prefix: str
+    news_count: int = Field(ge=0)
 
 
 class SourceResponse(ResponseModel):
@@ -113,6 +114,7 @@ class JobResponse(ResponseModel):
     finished_at: datetime | None
     contract: str | None = None
     calibrate: bool | None = None
+    target_days: list[str] | None = None
 
 
 class JobEventResponse(ResponseModel):
@@ -177,13 +179,6 @@ class JobsResponse(ResponseModel):
     total: int
 
 
-class ForecastContractsResponse(ResponseModel):
-    contract: str
-    commodity_code: str | None
-    commodity_name: str | None
-    bars: int
-
-
 class ForecastDayResponse(ResponseModel):
     day: int
     up_probability: float
@@ -194,7 +189,7 @@ class ForecastSummaryResponse(ResponseModel):
     instrument: str
     origin_timestamp: str
     origin_close: float
-    target_days: list[int]
+    target_days: list[str]
     target_close_at: list[str]
     days: list[ForecastDayResponse]
 
@@ -260,7 +255,7 @@ class CalibrationForecastResponse(ResponseModel):
     forecast_origin: str
     origin_trading_day: str
     origin_close: float
-    target_days: list[int]
+    target_days: list[str]
     target_close_at: list[str]
 
 

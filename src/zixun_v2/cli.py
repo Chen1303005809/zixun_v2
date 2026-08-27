@@ -15,7 +15,7 @@ from zixun_v2.db import get_session_factory
 from zixun_v2.forecast import (
     ForecastJobConflictError,
     ForecastJobService,
-    list_forecast_contracts,
+    ForecastSelectionError,
 )
 from zixun_v2.jobs import JobConflictError, JobService, Worker
 from zixun_v2.raw import RawStore
@@ -90,24 +90,6 @@ def command_crawl_enqueue(args: argparse.Namespace) -> int:
     return 0
 
 
-def command_forecast_contracts(_args: argparse.Namespace) -> int:
-    _db_upgrade()
-    _sync()
-    settings = get_settings()
-    session = get_session_factory(settings.resolved_database_url())()
-    try:
-        contracts = list_forecast_contracts(session, settings)
-    finally:
-        session.close()
-    if not contracts:
-        print(f"no valid K-line payloads under {settings.resolved_kline_dir()}")
-        return 1
-    for contract in contracts:
-        label = contract.commodity_name or "unknown"
-        print(f"{contract.contract}\t{label}\t{contract.bars}")
-    return 0
-
-
 def command_forecast_enqueue(args: argparse.Namespace) -> int:
     _db_upgrade()
     _sync()
@@ -125,13 +107,18 @@ def command_forecast_enqueue(args: argparse.Namespace) -> int:
             calibrate=not args.without_calibration,
             requested_by="cli",
             calibration_options={key: value for key, value in options.items() if value is not None},
+            commodity_code=args.commodity,
+            target_start_date=args.target_start_date,
         )
         session.commit()
     except ForecastJobConflictError as exc:
         print(f"forecast conflict: {exc.existing_job_id}")
         return 3
     except KeyError:
-        print(f"unknown forecast contract: {args.contract}")
+        print(f"unknown forecast commodity: {args.commodity}")
+        return 2
+    except ForecastSelectionError as exc:
+        print(f"invalid forecast selection: {exc}")
         return 2
     finally:
         session.close()
@@ -193,10 +180,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     forecast = commands.add_parser("forecast", help="Kronos forecast and v2 news calibration commands")
     forecast_subcommands = forecast.add_subparsers(dest="forecast_command", required=True)
-    contracts = forecast_subcommands.add_parser("contracts", help="list usable local K-line contracts")
-    contracts.set_defaults(func=command_forecast_contracts)
-    forecast_enqueue = forecast_subcommands.add_parser("enqueue", help="enqueue a three-day forecast")
+    forecast_enqueue = forecast_subcommands.add_parser("enqueue", help="enqueue a fixed 21-bar forecast")
     forecast_enqueue.add_argument("--contract", required=True)
+    forecast_enqueue.add_argument("--commodity", required=True, help="configured commodity code")
+    forecast_enqueue.add_argument("--target-start-date", required=True, help="forecast start trading day (YYYY-MM-DD)")
     forecast_enqueue.add_argument("--without-calibration", action="store_true")
     forecast_enqueue.add_argument("--lookback-days", type=int, choices=range(1, 31))
     forecast_enqueue.add_argument("--max-articles", type=int, choices=range(1, 51))

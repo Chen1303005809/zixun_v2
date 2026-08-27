@@ -21,6 +21,7 @@ import {
   Descriptions,
   Divider,
   Form,
+  Image,
   Input,
   InputNumber,
   Modal,
@@ -46,8 +47,7 @@ import type {
   ArticleDetailResponse,
   ArticleResponse,
   CalibrationResponse,
-  CommodityResponse,
-  ForecastContractsResponse,
+  ForecastRunRequest,
   JobResponse,
   JobEventResponse,
   ForecastResultResponse,
@@ -104,6 +104,68 @@ function compactQuery(searchParams: URLSearchParams): string {
   return value ? `?${value}` : ''
 }
 
+function shanghaiIsoDate(): string {
+  const values = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date())
+  const part = (type: Intl.DateTimeFormatPartTypes) => values.find((item) => item.type === type)?.value ?? ''
+  return `${part('year')}-${part('month')}-${part('day')}`
+}
+
+function isoDateToUtc(value: string): Date | null {
+  const parts = value.split('-').map(Number)
+  if (parts.length !== 3 || parts.some((item) => !Number.isInteger(item))) return null
+  const [year, month, day] = parts
+  const result = new Date(Date.UTC(year, month - 1, day))
+  return result.getUTCFullYear() === year && result.getUTCMonth() === month - 1 && result.getUTCDate() === day ? result : null
+}
+
+function utcToIsoDate(value: Date): string {
+  return `${value.getUTCFullYear()}-${String(value.getUTCMonth() + 1).padStart(2, '0')}-${String(value.getUTCDate()).padStart(2, '0')}`
+}
+
+function addUtcDays(value: Date, count: number): Date {
+  const result = new Date(value)
+  result.setUTCDate(result.getUTCDate() + count)
+  return result
+}
+
+function isWeekday(value: Date): boolean {
+  const weekday = value.getUTCDay()
+  return weekday > 0 && weekday < 6
+}
+
+function followingWeekdays(value: Date, count: number): Date[] {
+  const days: Date[] = []
+  let cursor = value
+  while (days.length < count) {
+    cursor = addUtcDays(cursor, 1)
+    if (isWeekday(cursor)) days.push(cursor)
+  }
+  return days
+}
+
+function forecastTargetDays(value: string | undefined): string[] {
+  if (!value) return []
+  const start = isoDateToUtc(value)
+  if (!start || !isWeekday(start)) return []
+  return [start, ...followingWeekdays(start, 2)].map(utcToIsoDate)
+}
+
+function defaultForecastTargetStart(): string {
+  let target = isoDateToUtc(shanghaiIsoDate())!
+  while (!isWeekday(target)) target = addUtcDays(target, 1)
+  return utcToIsoDate(target)
+}
+
+function maximumForecastTargetStart(): string {
+  const today = isoDateToUtc(shanghaiIsoDate())!
+  return utcToIsoDate(followingWeekdays(today, 3)[2])
+}
+
 function urlsFromMessage(message: string | null | undefined): string[] {
   const matches = message?.match(/https?:\/\/[^\s,，、；。]+/g) ?? []
   return [...new Set(matches.map((url) => url.replace(/[)\]}>]+$/, '')))]
@@ -132,25 +194,6 @@ function QueryPagination({
   onChange: (page: number, pageSize: number) => void
 }) {
   return <Pagination current={page} pageSize={pageSize} total={total} showSizeChanger showTotal={(count) => `共 ${count} 条`} onChange={onChange} />
-}
-
-function forecastContractGroups(
-  contracts: ForecastContractsResponse[],
-  commodities: CommodityResponse[],
-): Array<{ label: string; options: Array<{ value: string; label: string }> }> {
-  const commodityByCode = new Map(commodities.map((commodity) => [commodity.code, commodity]))
-  const groups = new Map<string, Array<{ value: string; label: string }>>()
-  contracts.forEach((contract) => {
-    const commodity = commodityByCode.get(contract.commodity_code ?? '')
-    const category = commoditySectorLabel(commodity?.sector)
-    const options = groups.get(category) ?? []
-    options.push({
-      value: contract.contract,
-      label: `${contract.commodity_name ?? commodity?.name ?? '未映射'} · ${contract.contract}（${contract.bars} 根）`,
-    })
-    groups.set(category, options)
-  })
-  return [...groups.entries()].map(([label, options]) => ({ label, options }))
 }
 
 export function OverviewPage() {
@@ -421,7 +464,7 @@ function CalibrationPanel({ calibration }: { calibration: NonNullable<Calibratio
   return <Space direction="vertical" size={16} className="full-width">
     {skipped ? <Alert type="info" message="资讯校准已跳过" description={skipped} /> : llmError ? <Alert type="warning" message="LLM 校准失败，已透传原预测" description={llmError} /> : <Card size="small"><Space wrap><Statistic title="研判方向" value={{ bullish: '偏多', bearish: '偏空', range: '震荡' }[calibration.view] ?? calibration.view} /><Statistic title="研判置信度" value={calibration.confidence * 100} suffix="%" precision={1} /></Space><Divider /><Typography.Paragraph>{calibration.commentary || '暂无研判文本'}</Typography.Paragraph></Card>}
     <Table size="small" rowKey="day" pagination={false} dataSource={calibration.days} columns={[
-      { title: '目标日', dataIndex: 'day', render: (value: number) => `第 ${value} 日` },
+      { title: '预测节点', dataIndex: 'day', render: (value: number) => `第 ${value * 7} 根` },
       { title: '上涨概率', render: (_: unknown, item) => `${formatPercent(item.original.up_probability)} → ${formatPercent(item.calibrated.up_probability)}` },
       { title: '收益率', render: (_: unknown, item) => `${formatReturn(item.original.predicted_return)} → ${formatReturn(item.calibrated.predicted_return)}` },
       { title: '偏移', render: (_: unknown, item) => `${formatPercent(item.applied_shift.prob)} / ${formatReturn(item.applied_shift.return)}` },
@@ -440,28 +483,158 @@ function ForecastDrawer({ runId, onClose }: { runId?: string; onClose: () => voi
 }
 
 function ForecastResultContent({ result, runId }: { result: ForecastResultResponse; runId: string }) {
-  const chartData = result.forecast.days.flatMap((day) => [{ day: `第${day.day}日`, metric: '上涨概率', value: day.up_probability }, { day: `第${day.day}日`, metric: '预测收益率', value: day.predicted_return }])
-  return <Space direction="vertical" size={16} className="drawer-stack"><Space wrap><StatusTag status={result.run.status} /><Tag>{result.forecast.instrument}</Tag>{result.has_plot ? <Button href={api.forecastPlotUrl(runId)} target="_blank">打开预测图</Button> : null}</Space><Descriptions bordered size="small" column={2}><Descriptions.Item label="预测起点">{formatDate(result.forecast.origin_timestamp)}</Descriptions.Item><Descriptions.Item label="起点收盘">{result.forecast.origin_close}</Descriptions.Item><Descriptions.Item label="目标日期">{result.forecast.target_close_at.map((item) => formatDate(item)).join('、')}</Descriptions.Item><Descriptions.Item label="任务状态"><StatusTag status={result.run.status} /></Descriptions.Item></Descriptions><Card title="三日概率 / 收益" size="small"><Column data={chartData} xField="day" yField="value" colorField="metric" height={250} label={{ text: (datum: { value: number }) => datum.value.toFixed(3) }} /></Card>{result.calibration ? <CalibrationPanel calibration={result.calibration} /> : <Alert type="info" message="本次任务没有生成资讯校准结果" />}</Space>
+  return <Space direction="vertical" size={16} className="drawer-stack">
+    <Space wrap><StatusTag status={result.run.status} /><Tag>{result.forecast.instrument}</Tag></Space>
+    {result.has_plot ? <Card title="预测走势图" size="small"><Image preview={{ mask: '查看原图' }} src={api.forecastPlotUrl(runId)} alt={`${result.forecast.instrument} 预测走势图`} style={{ display: 'block', width: '100%' }} /></Card> : <Alert type="info" message="预测走势图尚未生成" />}
+    <Descriptions bordered size="small" column={2}><Descriptions.Item label="预测起点">{formatDate(result.forecast.origin_timestamp)}</Descriptions.Item><Descriptions.Item label="起点收盘">{result.forecast.origin_close}</Descriptions.Item><Descriptions.Item label="预测区间">固定 21 根 K 线（第 21 根结束：{formatDate(result.forecast.target_close_at.at(-1) ?? '')}）</Descriptions.Item><Descriptions.Item label="任务状态"><StatusTag status={result.run.status} /></Descriptions.Item></Descriptions>
+    {result.calibration ? <CalibrationPanel calibration={result.calibration} /> : <Alert type="info" message="本次任务没有生成资讯校准结果" />}
+  </Space>
 }
 
 export function ForecastsPage() {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const { id } = useParams()
-  const contracts = useQuery({ queryKey: ['forecast-contracts'], queryFn: ({ signal }) => api.forecastContracts(signal) })
   const commodities = useQuery({ queryKey: ['commodities'], queryFn: ({ signal }) => api.commodities(signal) })
   const runs = useQuery({ queryKey: ['forecast-runs'], queryFn: ({ signal }) => api.forecastRuns(1, 50, signal), refetchInterval: (query) => query.state.data?.items.some((item) => isActive(item.status)) ? 5_000 : false })
   const [form] = Form.useForm()
+  const selectedSector = Form.useWatch('sector', form) as string | undefined
+  const selectedCommodityCode = Form.useWatch('commodity_code', form) as string | undefined
+  const [targetStartDate, setTargetStartDate] = useState(defaultForecastTargetStart)
   const create = useMutation({ mutationFn: api.createForecastRun, onSuccess: (job) => navigate(`/forecasts/${job.id}?contract=${encodeURIComponent(String(job.contract ?? form.getFieldValue('contract')))}`) })
   const notifyError = useNotifyError()
-  if (contracts.isLoading || commodities.isLoading || runs.isLoading) return <LoadingBlock rows={8} />
-  if (contracts.isError || commodities.isError || runs.isError || !runs.data || !commodities.data) return <ErrorBlock error={contracts.error ?? commodities.error ?? runs.error} onRetry={() => void runs.refetch()} />
+  if (commodities.isLoading || runs.isLoading) return <LoadingBlock rows={8} />
+  if (commodities.isError || runs.isError || !runs.data || !commodities.data) return <ErrorBlock error={commodities.error ?? runs.error} onRetry={() => { void commodities.refetch(); void runs.refetch() }} />
   const items = runs.data.items
-  const selectedContract = searchParams.get('contract') ?? contracts.data?.[0]?.contract
+  const initialCommodity = commodities.data[0]
+  const activeSector = selectedSector ?? initialCommodity?.sector
+  const activeCommodity = selectedCommodityCode
+    ? commodities.data.find((item) => item.code === selectedCommodityCode)
+    : selectedSector ? undefined : initialCommodity
+  const sectorOptions = [...new Set(commodities.data.map((item) => item.sector))]
+    .sort((left, right) => left.localeCompare(right, 'zh-CN'))
+    .map((sector) => ({ value: sector, label: commoditySectorLabel(sector) }))
+  const commodityOptions = commodities.data
+    .filter((item) => item.sector === activeSector)
+    .sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'))
+    .map((item) => ({ value: item.code, label: `${item.name}（${item.futures_prefix}）· ${item.news_count} 条资讯` }))
+  const targetStartIsValid = forecastTargetDays(targetStartDate).length === 3
+  const updateTargetStartDate = (value: string) => {
+    form.setFieldValue('target_start_date', value)
+    setTargetStartDate(value)
+  }
+  const submit = (values: Record<string, unknown>) => {
+    const request = { ...values }
+    delete request.sector
+    create.mutate(
+      {
+        ...request,
+        contract: String(values.contract ?? '').trim(),
+        calibrate: values.calibrate !== false,
+      } as ForecastRunRequest,
+      { onError: notifyError },
+    )
+  }
   return <Space direction="vertical" size={16} className="page-stack">
-    <PageTitle title="预测" subtitle="Kronos 三日预测与可控的资讯校准" />
-    {!contracts.data?.length ? <EmptyBlock description="未发现有效 K 线文件，请检查 ZIXUN_KLINE_DIR 或默认 v1 kline_data。" /> : <Card bordered={false} title="创建预测任务"><Form form={form} layout="inline" initialValues={{ contract: selectedContract, calibrate: true, lookback_days: 7, max_articles: 20 }} onFinish={(values) => create.mutate({ ...values, contract: values.contract, calibrate: values.calibrate ?? true }, { onError: notifyError })}><Form.Item name="contract" label="合约" rules={[{ required: true }]}><Select style={{ width: 280 }} options={forecastContractGroups(contracts.data, commodities.data)} /></Form.Item><Form.Item name="calibrate" valuePropName="checked"><Switch checkedChildren="资讯校准" unCheckedChildren="仅预测" /></Form.Item><Button type="primary" htmlType="submit" icon={<PlayCircleOutlined />} loading={create.isPending}>预测 + 资讯校准</Button></Form><Collapse ghost items={[{ key: 'advanced', label: '高级参数', children: <Space wrap><Form.Item name="lookback_days" label="回溯天数"><InputNumber min={1} max={30} /></Form.Item><Form.Item name="max_articles" label="最多资讯"><InputNumber min={1} max={50} /></Form.Item><Form.Item name="model" label="模型"><Input placeholder="留空使用配置" /></Form.Item><Form.Item name="temperature" label="温度"><InputNumber min={0} max={2} step={0.1} /></Form.Item></Space> }]} /></Card>}
-    <Card bordered={false} title="历史预测任务"><Table rowKey="id" dataSource={items} pagination={false} onRow={(record) => ({ onClick: () => navigate(`/forecasts/${record.id}?contract=${encodeURIComponent(String(record.contract ?? ''))}`), className: 'clickable-row' })} columns={[{ title: '合约', dataIndex: 'contract' }, { title: '状态', dataIndex: 'status', render: (value: string) => <StatusTag status={value} /> }, { title: '校准', dataIndex: 'calibrate', render: (value: boolean) => value ? '预测 + 资讯' : '仅预测' }, { title: '创建时间', dataIndex: 'created_at', render: (value: string) => formatDate(value) }, { title: '错误', dataIndex: 'error_message', render: (value: string | null) => compactText(value, 70) }]} /></Card>
+    <PageTitle title="预测" subtitle="选择板块、品种、合约与预测起点；系统固定预测后续 21 根 K 线" />
+    <Card bordered={false} title="创建预测任务">
+      <Alert type="info" showIcon message="Worker 会围绕预测起点拉取约 500 根历史 K 线与固定 21 根预测路径，并写入 data/kline；行情服务不可用时依次使用 v2 缓存和只读 v1 历史。图中已有实际行情为黑线，未来区间只显示预测与资讯校准走势。" style={{ marginBottom: 16 }} />
+      <Form
+        form={form}
+        layout="vertical"
+        initialValues={{
+          sector: initialCommodity?.sector,
+          commodity_code: initialCommodity?.code,
+          contract: searchParams.get('contract') ?? undefined,
+          target_start_date: targetStartDate,
+          calibrate: true,
+          lookback_days: 7,
+          max_articles: 20,
+        }}
+        onFinish={submit}
+      >
+        <Space wrap align="end">
+          <Form.Item name="sector" label="板块" rules={[{ required: true, message: '请选择板块' }]}>
+            <Select
+              style={{ width: 190 }}
+              options={sectorOptions}
+              onChange={(sector: string) => {
+                const currentCommodity = form.getFieldValue('commodity_code') as string | undefined
+                if (!commodities.data.some((item) => item.code === currentCommodity && item.sector === sector)) {
+                  form.setFieldsValue({ commodity_code: undefined, contract: undefined })
+                }
+              }}
+            />
+          </Form.Item>
+          <Form.Item name="commodity_code" label="品种" rules={[{ required: true, message: '请选择品种' }]}>
+            <Select
+              showSearch
+              optionFilterProp="label"
+              style={{ width: 220 }}
+              placeholder="先选择板块"
+              options={commodityOptions}
+              onChange={() => {
+                form.setFieldsValue({ contract: undefined })
+              }}
+            />
+          </Form.Item>
+          <Form.Item
+            name="contract"
+            label="具体合约"
+            rules={[
+              { required: true, message: '请输入或选择具体合约' },
+              { pattern: /^[A-Za-z][A-Za-z0-9._-]*$/, message: '合约格式不正确' },
+              {
+                validator: async (_rule, value) => {
+                  if (!value || !activeCommodity) return Promise.resolve()
+                  const prefix = String(value).match(/^[A-Za-z]+/)?.[0]?.toLowerCase()
+                  return prefix === activeCommodity.futures_prefix
+                    ? Promise.resolve()
+                    : Promise.reject(new Error(`该合约应以 ${activeCommodity.futures_prefix} 开头`))
+                },
+              },
+            ]}
+          >
+            <Input
+              style={{ width: 220 }}
+              placeholder={activeCommodity ? `例如 ${activeCommodity.futures_prefix}2701` : '先选择品种'}
+            />
+          </Form.Item>
+          <Form.Item
+            name="target_start_date"
+            label="预测起点"
+            rules={[
+              { required: true, message: '请选择起始交易日' },
+              {
+                validator: async (_rule, value) => forecastTargetDays(String(value ?? '')).length === 3
+                  ? Promise.resolve()
+                  : Promise.reject(new Error('起始日期必须为工作日')),
+              },
+            ]}
+          >
+            <Input
+              type="date"
+              max={maximumForecastTargetStart()}
+              style={{ width: 170 }}
+              onInput={(event) => updateTargetStartDate(event.currentTarget.value)}
+              onChange={(event) => updateTargetStartDate(event.target.value)}
+            />
+          </Form.Item>
+          <Form.Item name="calibrate" label="资讯校准" valuePropName="checked">
+            <Switch checkedChildren="开启" unCheckedChildren="关闭" />
+          </Form.Item>
+          <Form.Item label=" ">
+            <Button type="primary" htmlType="submit" icon={<PlayCircleOutlined />} loading={create.isPending}>开始预测</Button>
+          </Form.Item>
+        </Space>
+        <Typography.Text type={targetStartIsValid ? undefined : 'danger'}>
+          {targetStartIsValid ? `预测范围：从 ${targetStartDate} 起固定预测 21 根 K 线` : '请选择工作日作为预测起点'}
+        </Typography.Text>
+        {activeCommodity ? <Typography.Text type="secondary">已收录资讯：{activeCommodity.news_count} 条（已去重）</Typography.Text> : null}
+        <Collapse ghost items={[{ key: 'advanced', label: '高级校准参数', children: <Space wrap><Form.Item name="lookback_days" label="资讯回溯天数"><InputNumber min={1} max={30} /></Form.Item><Form.Item name="max_articles" label="最多资讯"><InputNumber min={1} max={50} /></Form.Item><Form.Item name="model" label="模型"><Input placeholder="留空使用配置" /></Form.Item><Form.Item name="temperature" label="温度"><InputNumber min={0} max={2} step={0.1} /></Form.Item></Space> }]} />
+      </Form>
+    </Card>
+    <Card bordered={false} title="历史预测任务"><Table rowKey="id" dataSource={items} pagination={false} onRow={(record) => ({ onClick: () => navigate(`/forecasts/${record.id}?contract=${encodeURIComponent(String(record.contract ?? ''))}`), className: 'clickable-row' })} columns={[{ title: '合约', dataIndex: 'contract' }, { title: '预测起点', dataIndex: 'target_days', render: (value: string[] | null) => value?.[0] ?? '—' }, { title: '状态', dataIndex: 'status', render: (value: string) => <StatusTag status={value} /> }, { title: '校准', dataIndex: 'calibrate', render: (value: boolean) => value ? '预测 + 资讯' : '仅预测' }, { title: '创建时间', dataIndex: 'created_at', render: (value: string) => formatDate(value) }, { title: '错误', dataIndex: 'error_message', render: (value: string | null) => compactText(value, 70) }]} /></Card>
     <ForecastDrawer runId={id} onClose={() => navigate({ pathname: '/forecasts', search: compactQuery(searchParams) })} />
   </Space>
 }

@@ -443,7 +443,15 @@ class Worker:
         """Run prediction then optional v2-news calibration in one queue item."""
 
         from zixun_v2.calibration import CalibrationError, calibrate_forecast
-        from zixun_v2.forecast import ForecastExecutionError, artifact_paths, render_calibrated_plot, run_prediction
+        from zixun_v2.forecast import (
+            ForecastExecutionError,
+            ForecastSelectionError,
+            artifact_paths,
+            fetch_kline_by_count,
+            forecast_kline_request_window,
+            render_calibrated_plot,
+            run_prediction,
+        )
 
         service = JobService(session)
         job = service.get(job_id)
@@ -452,10 +460,75 @@ class Worker:
         contract = str(job.payload.get("contract") or "unknown")
         stats: dict[str, object] = {"contract": contract}
         with _Heartbeater(self.settings, job.id):
+            target_days = job.payload.get("target_days")
+            try:
+                if not isinstance(target_days, list) or not all(isinstance(value, str) for value in target_days):
+                    raise ForecastSelectionError("forecast job has no valid target request window")
+                requested_bars, end_date, end_time = forecast_kline_request_window(
+                    target_days,
+                    context_bars=self.settings.kline_history_bars,
+                )
+            except ForecastSelectionError as exc:
+                job = service.get(job_id)
+                service.add_event(job, "error", "forecast_target_invalid", str(exc))
+                service.finish(
+                    job,
+                    status="failed",
+                    stats=stats,
+                    error_code="forecast_target_invalid",
+                    error_message=str(exc),
+                )
+                session.commit()
+                return
+            service.add_event(
+                job,
+                "info",
+                "kline_fetch_started",
+                f"fetching bounded K-line history for {contract}",
+                {
+                    "contract": contract,
+                    "context_bars": self.settings.kline_history_bars,
+                    "requested_bars": requested_bars,
+                    "end_date": end_date,
+                    "end_time": end_time,
+                    "target_days": target_days,
+                },
+            )
+            session.commit()
+            try:
+                fetched = fetch_kline_by_count(
+                    self.settings,
+                    contract=contract,
+                    query_bars=requested_bars,
+                    end_date=end_date,
+                    end_time=end_time,
+                )
+            except ForecastExecutionError as exc:
+                job = service.get(job_id)
+                service.add_event(job, "error", exc.code, str(exc))
+                service.finish(
+                    job,
+                    status="failed",
+                    stats=stats,
+                    error_code=exc.code,
+                    error_message=str(exc),
+                )
+                session.commit()
+                return
+            job = service.get(job_id)
+            stats.update(fetched.stats())
+            service.add_event(
+                job,
+                "info",
+                "kline_fetch_succeeded",
+                f"using {fetched.source} K-line history ({fetched.bars} bars) for {contract}",
+                fetched.stats(),
+            )
+            session.commit()
             service.add_event(job, "info", "prediction_started", f"Kronos prediction started for {contract}")
             session.commit()
             try:
-                prediction = run_prediction(self.settings, job)
+                prediction = run_prediction(self.settings, job, fetched.payload)
             except ForecastExecutionError as exc:
                 job = service.get(job_id)
                 stats.update({"prediction_log_tail": exc.log_tail})

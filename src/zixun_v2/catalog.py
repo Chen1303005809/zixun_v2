@@ -158,5 +158,23 @@ def list_sources(session: Session) -> list[Source]:
     return session.scalars(select(Source).where(Source.configured.is_(True)).order_by(Source.id)).all()
 
 
-def list_commodities(session: Session) -> list[Commodity]:
-    return session.scalars(select(Commodity).where(Commodity.configured.is_(True)).order_by(Commodity.code)).all()
+def list_commodities(session: Session) -> list[tuple[Commodity, int]]:
+    """Return selectable commodities together with their de-duplicated news count."""
+
+    news_counts = (
+        select(
+            ArticleCommodity.commodity_code.label("commodity_code"),
+            func.count(ArticleCommodity.article_id).label("news_count"),
+        )
+        .join(Article, Article.id == ArticleCommodity.article_id)
+        .where(Article.duplicate_of_id.is_(None))
+        .group_by(ArticleCommodity.commodity_code)
+        .subquery()
+    )
+    rows = session.execute(
+        select(Commodity, func.coalesce(news_counts.c.news_count, 0))
+        .outerjoin(news_counts, news_counts.c.commodity_code == Commodity.code)
+        .where(Commodity.configured.is_(True))
+        .order_by(Commodity.code)
+    ).all()
+    return [(commodity, int(news_count)) for commodity, news_count in rows]

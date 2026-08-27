@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { commodityGroups, commodityLabel, commoditySectorLabel, eventTypeLabel } from '../lib/format'
 
 const commodities = [
-  { code: 'rebar', name: '螺纹钢', aliases: ['螺纹钢'], sector: '黑色系', futures_prefix: 'rb' },
-  { code: 'soybeans', name: '黄大豆一号', aliases: ['大豆'], sector: '农产品', futures_prefix: 'a' },
+  { code: 'rebar', name: '螺纹钢', aliases: ['螺纹钢'], sector: '黑色系', futures_prefix: 'rb', news_count: 0 },
+  { code: 'soybeans', name: '黄大豆一号', aliases: ['大豆'], sector: '农产品', futures_prefix: 'a', news_count: 0 },
 ]
 
 describe('commodity display helpers', () => {

@@ -13,6 +13,7 @@ from zixun_v2.settings import Settings
 @pytest.fixture
 def test_settings(tmp_path: Path) -> Settings:
     return Settings(
+        _env_file=None,
         database_url=f"sqlite:///{tmp_path / 'zixun.db'}",
         data_dir=tmp_path / "data",
         config_dir=Path(__file__).resolve().parents[1] / "config",

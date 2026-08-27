@@ -85,23 +85,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/forecast-contracts": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Forecast Contracts */
-        get: operations["forecast_contracts_api_v1_forecast_contracts_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/forecast-runs": {
         parameters: {
             query?: never;
@@ -473,7 +456,7 @@ export interface components {
             /** Target Close At */
             target_close_at: string[];
             /** Target Days */
-            target_days: number[];
+            target_days: string[];
         };
         /** CalibrationMetaResponse */
         CalibrationMetaResponse: {
@@ -574,6 +557,8 @@ export interface components {
             futures_prefix: string;
             /** Name */
             name: string;
+            /** News Count */
+            news_count: number;
             /** Sector */
             sector: string;
         };
@@ -614,17 +599,6 @@ export interface components {
         ErrorResponse: {
             error: components["schemas"]["ErrorBody"];
         };
-        /** ForecastContractsResponse */
-        ForecastContractsResponse: {
-            /** Bars */
-            bars: number;
-            /** Commodity Code */
-            commodity_code: string | null;
-            /** Commodity Name */
-            commodity_name: string | null;
-            /** Contract */
-            contract: string;
-        };
         /** ForecastDayResponse */
         ForecastDayResponse: {
             /** Day */
@@ -649,6 +623,8 @@ export interface components {
              * @default true
              */
             calibrate: boolean;
+            /** Commodity Code */
+            commodity_code: string;
             /** Contract */
             contract: string;
             /** Lookback Days */
@@ -657,6 +633,11 @@ export interface components {
             max_articles?: number | null;
             /** Model */
             model?: string | null;
+            /**
+             * Target Start Date
+             * Format: date
+             */
+            target_start_date: string;
             /** Temperature */
             temperature?: number | null;
         };
@@ -673,7 +654,7 @@ export interface components {
             /** Target Close At */
             target_close_at: string[];
             /** Target Days */
-            target_days: number[];
+            target_days: string[];
         };
         /** HealthResponse */
         HealthResponse: {
@@ -745,6 +726,8 @@ export interface components {
             };
             /** Status */
             status: string;
+            /** Target Days */
+            target_days?: string[] | null;
         };
         /** JobsResponse */
         JobsResponse: {
@@ -1260,71 +1243,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobResponse"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Unprocessable Entity */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    forecast_contracts_api_v1_forecast_contracts_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForecastContractsResponse"][];
                 };
             };
             /** @description Bad Request */

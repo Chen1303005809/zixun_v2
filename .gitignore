@@ -28,6 +28,7 @@ data/*.db
 data/*.db-*
 data/raw/
 data/forecasts/
+data/kline/
 logs/
 
 # Local OS files

@@ -11,13 +11,13 @@
 
 - `jobs` 增加 `kind=forecast`，与抓取任务共用单并发 Worker、心跳、恢复和事件日志；API 和
   React 研判台均只通过该队列提交、观察任务。
-- Worker 以只读方式调用相邻 v1 项目的 `kronos.prediction_3day_json`，Kronos 产物写入
-  v2 的 `data/forecasts/<job-id>/`，不会写入 v1 的 `outputs/`、数据库或配置。
+- Worker 调用 v2 自带的 Kronos bridge；首次运行自动下载权重并缓存到 v2 的
+  `data/models/kronos/`，产物写入 `data/forecasts/<job-id>/`。
 - 校准模块只查询 v2 的 `Article` / `ArticleCommodity`，强制 `published_at` 存在且
   `available_at <= forecast_origin`；用预测产物的真实 `target_close_at` 而非自然日做影响映射。
 - `config/calibration.yaml` 保存默认回溯窗口和裁剪边界；LLM 用 `OPENAI_API_KEY` + OpenAI
   兼容接口，失败时写出透传原预测的 `calibration.json` 并将任务标为 `partial`。
-- v1 的图表渲染器只在成功校准后读取两个 JSON 产物以覆盖同一任务的预测图；图表失败不遮蔽
+- v2 的图表渲染器只在成功校准后读取两个 JSON 产物以覆盖同一任务的预测图；图表失败不遮蔽
   校准 JSON。
 
 ## 本阶段实施记录（2026-08-25）
