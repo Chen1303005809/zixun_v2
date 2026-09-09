@@ -32,6 +32,8 @@ DEFAULT_CHECKPOINT = "google/timesfm-3.0-pytorch"
 DEFAULT_CONTEXT_BARS = 500
 DEFAULT_PER_CORE_BATCH_SIZE = 1
 DEFAULT_QUANTILE_LEVELS = tuple(float(index) / 10 for index in range(1, 10))
+_CHECKPOINT_WEIGHT_PATTERNS = ("*.safetensors", "*.bin", "*.pt", "*.pth", "*.ckpt")
+_LOCAL_CHECKPOINT_SUFFIXES = {".safetensors", ".bin", ".pt", ".pth", ".ckpt"}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -72,6 +74,57 @@ def _resolve_device(requested: str) -> str:
     return "cpu"
 
 
+def _local_checkpoint_dir(value: str | Path | None) -> Path | None:
+    """Return a direct local checkpoint file/directory when it is loadable."""
+
+    if value is None:
+        return None
+    candidate = Path(value).expanduser()
+    if candidate.is_file() and candidate.suffix in _LOCAL_CHECKPOINT_SUFFIXES:
+        return candidate.resolve()
+    if not candidate.is_dir() or not (candidate / "config.json").is_file():
+        return None
+    if not any(
+        weight_path.is_file()
+        for pattern in _CHECKPOINT_WEIGHT_PATTERNS
+        for weight_path in candidate.glob(pattern)
+    ):
+        return None
+    return candidate.resolve()
+
+
+def _hf_cache_root(cache_dir: Path | None, checkpoint: str) -> Path | None:
+    """Find the actual HF cache root, including an ``HF_HOME``-style parent."""
+
+    if cache_dir is None or "/" not in checkpoint:
+        return None
+    repo_dir_name = f"models--{checkpoint.replace('/', '--')}"
+    for root in (cache_dir, cache_dir / "hub"):
+        repo_dir = root / repo_dir_name
+        snapshots = repo_dir / "snapshots"
+        if repo_dir.is_dir() and snapshots.is_dir() and any(item.is_dir() for item in snapshots.iterdir()):
+            return root
+    return None
+
+
+def _checkpoint_source(checkpoint: str, cache_dir: Path | None) -> tuple[str, bool]:
+    """Resolve a local checkpoint directory without changing HF cache semantics.
+
+    ``hf download --local-dir`` writes the repository files directly into the
+    requested directory.  That directory is a checkpoint source, not a
+    ``huggingface_hub`` cache root, so passing it as ``cache_dir`` while still
+    using the repo id fails in offline mode.
+    """
+
+    direct = _local_checkpoint_dir(checkpoint)
+    if direct is not None:
+        return str(direct), True
+    cached = _local_checkpoint_dir(cache_dir)
+    if cached is not None:
+        return str(cached), True
+    return checkpoint, False
+
+
 def _load_forecaster(args: argparse.Namespace):  # type: ignore[no-untyped-def]
     """Load the official TimesFM 3.0 PyTorch forecaster lazily."""
 
@@ -81,15 +134,25 @@ def _load_forecaster(args: argparse.Namespace):  # type: ignore[no-untyped-def]
         raise ValueError("--context-bars must be positive")
     if args.per_core_batch_size < 1:
         raise ValueError("--per-core-batch-size must be positive")
+    checkpoint_path, is_local_checkpoint = _checkpoint_source(args.checkpoint, args.cache_dir)
+    cache_root = _hf_cache_root(args.cache_dir, args.checkpoint)
+    if args.local_files_only and args.cache_dir is not None and not is_local_checkpoint and cache_root is None:
+        raise ValueError(
+            "TimesFM checkpoint was not found in the configured offline cache. "
+            f"checkpoint={args.checkpoint!r}, cache_dir={Path(args.cache_dir).expanduser().resolve()}. "
+            "For `hf download --local-dir DIR`, set this directory as "
+            "ZIXUN_TIMESFM_CHECKPOINT or ZIXUN_TIMESFM_CACHE_DIR; for a normal HF cache, "
+            "set the parent containing models--.../snapshots. Keep local-files-only enabled."
+        )
     config_kwargs: dict[str, object] = {
-        "checkpoint_path": args.checkpoint,
+        "checkpoint_path": checkpoint_path,
         "per_core_batch_size": args.per_core_batch_size,
         "device": _resolve_device(args.device),
         "local_files_only": args.local_files_only,
     }
-    if args.cache_dir is not None:
-        config_kwargs["cache_dir"] = str(args.cache_dir)
-    if args.revision:
+    if args.cache_dir is not None and not is_local_checkpoint:
+        config_kwargs["cache_dir"] = str(cache_root or args.cache_dir)
+    if args.revision and not is_local_checkpoint:
         config_kwargs["revision"] = args.revision
     return TimesFM3Forecaster(ModelConfig(**config_kwargs))
 

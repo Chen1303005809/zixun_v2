@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -34,6 +35,72 @@ def test_forecast_arrays_rejects_non_21_bar_output() -> None:
 
     with pytest.raises(ValueError, match="expected 21"):
         bridge._forecast_arrays(output)
+
+
+def test_local_hf_download_directory_is_used_as_checkpoint_path(tmp_path, monkeypatch) -> None:
+    downloaded = tmp_path / "timesfm-3.0-pytorch"
+    downloaded.mkdir()
+    (downloaded / "config.json").write_text("{}", encoding="utf-8")
+    (downloaded / "model.safetensors").write_bytes(b"local checkpoint")
+    captured: dict[str, object] = {}
+
+    class FakeModelConfig:
+        def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
+            captured.update(kwargs)
+
+    class FakeForecaster:
+        def __init__(self, config):  # type: ignore[no-untyped-def]
+            self.config = config
+
+    fake_timesfm3 = SimpleNamespace(ModelConfig=FakeModelConfig, TimesFM3Forecaster=FakeForecaster)
+    monkeypatch.setitem(sys.modules, "timesfm3", fake_timesfm3)
+    args = SimpleNamespace(
+        checkpoint="google/timesfm-3.0-pytorch",
+        cache_dir=downloaded,
+        revision=None,
+        local_files_only=True,
+        context_bars=500,
+        per_core_batch_size=1,
+        device="cpu",
+    )
+
+    bridge._load_forecaster(args)
+
+    assert captured["checkpoint_path"] == str(downloaded.resolve())
+
+
+def test_hf_cache_root_is_still_passed_to_huggingface(tmp_path, monkeypatch) -> None:
+    cache_root = tmp_path / "hf-cache"
+    snapshot = cache_root / "models--google--timesfm-3.0-pytorch" / "snapshots" / "revision"
+    snapshot.mkdir(parents=True)
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    (snapshot / "model.safetensors").write_bytes(b"cached checkpoint")
+    captured: dict[str, object] = {}
+
+    class FakeModelConfig:
+        def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
+            captured.update(kwargs)
+
+    class FakeForecaster:
+        def __init__(self, config):  # type: ignore[no-untyped-def]
+            self.config = config
+
+    fake_timesfm3 = SimpleNamespace(ModelConfig=FakeModelConfig, TimesFM3Forecaster=FakeForecaster)
+    monkeypatch.setitem(sys.modules, "timesfm3", fake_timesfm3)
+    args = SimpleNamespace(
+        checkpoint="google/timesfm-3.0-pytorch",
+        cache_dir=cache_root,
+        revision=None,
+        local_files_only=True,
+        context_bars=500,
+        per_core_batch_size=1,
+        device="cpu",
+    )
+
+    bridge._load_forecaster(args)
+
+    assert captured["checkpoint_path"] == "google/timesfm-3.0-pytorch"
+    assert captured["cache_dir"] == str(cache_root)
 
 
 def test_timesfm_renderer_handles_generic_prediction_artifact(tmp_path) -> None:

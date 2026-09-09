@@ -161,6 +161,9 @@ Kronos 使用当前 v2 Python 环境，权重默认缓存于 `data/models/kronos
 在 Web UI 中按任务手动选择，也可在 API/CLI 任务中单独传入 `timesfm`，并按需设置
 `ZIXUN_TIMESFM_CHECKPOINT`、`ZIXUN_TIMESFM_REVISION`、`ZIXUN_TIMESFM_CACHE_DIR`、
 `ZIXUN_TIMESFM_LOCAL_FILES_ONLY`、`ZIXUN_TIMESFM_DEVICE`、`ZIXUN_TIMESFM_CONTEXT_BARS`。
+如果权重是通过 `hf download --local-dir <目录>` 下载的，可以直接把
+`ZIXUN_TIMESFM_CACHE_DIR` 配成该目录；离线模式会自动把它当作本地 checkpoint，而不是 HF
+cache 根目录。也可以直接把 `ZIXUN_TIMESFM_CHECKPOINT` 配成本地 checkpoint 目录。
 TimesFM 3.0 demo 只把 close 作为单变量输入，输出 p10/p50/p90；上涨概率标记为
 `probability_source=quantile_interpolation`。新 K 线查询需在 `.env` 中设置
 `ZIXUN_KLINE_HOST`（端口默认 `8891`），可按需设置 `ZIXUN_KLINE_CYCLE_TYPE`、
