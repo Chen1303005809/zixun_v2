@@ -29,6 +29,7 @@ from zixun_v2.forecast import (
     forecast_kline_request_window,
     forecast_target_days,
     render_calibrated_plot,
+    run_prediction,
 )
 from zixun_v2.jobs import Worker
 from zixun_v2.models import Article, ArticleCommodity, Commodity, Job
@@ -94,9 +95,100 @@ def _write_forecast(path: Path) -> Path:
     return path
 
 
+def _timesfm_forecast_payload() -> dict:
+    p50 = [100.0 + index for index in range(21)]
+    return {
+        "model": {
+            "provider_id": "timesfm",
+            "model_version": "3.0",
+            "prediction_target": "close",
+        },
+        "prediction": {
+            "provider_id": "timesfm",
+            "instrument": "rb2609",
+            "forecast_origin": "2026-08-25T10:00:00+08:00",
+            "origin_timestamp": "2026-08-25T10:00:00+08:00",
+            "origin_trading_day": "2026-08-25",
+            "origin_close": 100.0,
+            "target_days": ["2026-08-26", "2026-08-27", "2026-08-28"],
+            "target_close_at": [
+                "2026-08-26T15:00:00+08:00",
+                "2026-08-27T15:00:00+08:00",
+                "2026-08-28T15:00:00+08:00",
+            ],
+            "day_end_indices": [6, 13, 20],
+            "p50_close": p50,
+            "predicted_returns": [p50[6] / 100 - 1, p50[13] / 100 - 1, p50[20] / 100 - 1],
+            "up_probabilities": [0.6, 0.7, 0.8],
+        },
+    }
+
+
 def _write_kline(path: Path, contract: str = "rb2609") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"Ins": contract, "data": [{"T": "09:00:00"}]}), encoding="utf-8")
+
+
+def test_load_forecast_accepts_generic_timesfm_prediction_contract(tmp_path) -> None:
+    path = tmp_path / "timesfm-forecast.json"
+    path.write_text(json.dumps(_timesfm_forecast_payload()), encoding="utf-8")
+
+    snapshot = load_forecast(path)
+
+    assert snapshot.provider_id == "timesfm"
+    assert snapshot.model_version == "3.0"
+    assert [item.predicted_return for item in snapshot.days] == pytest.approx([0.06, 0.13, 0.20])
+    assert [item.up_probability for item in snapshot.days] == [0.6, 0.7, 0.8]
+
+
+def test_forecast_job_captures_timesfm_provider(test_settings, database) -> None:
+    job = ForecastJobService(database, test_settings).enqueue(
+        contract="rb2609",
+        commodity_code="rebar",
+        target_start_date="2020-01-06",
+        calibrate=False,
+        forecast_provider="timesfm",
+    )
+
+    assert job.payload["forecast_provider"] == "timesfm"
+
+
+def test_run_prediction_routes_timesfm_without_loading_the_model(
+    test_settings, database, tmp_path, monkeypatch
+) -> None:
+    settings = test_settings.model_copy(
+        update={
+            "forecast_output_dir": tmp_path / "outputs",
+            "timesfm_device": "cuda",
+            "timesfm_revision": "demo-revision",
+            "timesfm_local_files_only": True,
+        }
+    )
+    job = ForecastJobService(database, settings).enqueue(
+        contract="rb2609",
+        commodity_code="rebar",
+        target_start_date="2020-01-06",
+        calibrate=False,
+        forecast_provider="timesfm",
+    )
+    calls: list[tuple[object, ...]] = []
+
+    def fake_run(command, **_kwargs):  # type: ignore[no-untyped-def]
+        calls.append(tuple(command))
+        paths = artifact_paths(settings, job)
+        paths["forecast_result"].parent.mkdir(parents=True, exist_ok=True)
+        paths["forecast_result"].write_text(json.dumps(_timesfm_forecast_payload()), encoding="utf-8")
+        return type("Completed", (), {"returncode": 0, "stdout": "ok", "stderr": ""})()
+
+    monkeypatch.setattr("zixun_v2.forecast.subprocess.run", fake_run)
+
+    execution = run_prediction(settings, job, {"Ins": "rb2609", "data": []})
+
+    assert execution.provider_id == "timesfm"
+    assert calls and calls[0][1].endswith("timesfm_live_forecast.py")
+    assert "--checkpoint" in calls[0]
+    assert "--local-files-only" in calls[0]
+    assert "cuda" in calls[0]
 
 
 def _article(
@@ -386,6 +478,22 @@ def test_api_enqueues_a_live_forecast_for_selected_commodity_and_target(test_set
         )
         assert conflict.status_code == 409
         assert conflict.json()["error"]["code"] == "forecast_conflict"
+
+
+def test_api_can_select_timesfm_for_one_forecast_run(test_settings) -> None:
+    with TestClient(create_app(test_settings)) as client:
+        created = client.post(
+            "/api/v1/forecast-runs",
+            json={
+                "contract": "rb2609",
+                "commodity_code": "rebar",
+                "target_start_date": "2020-01-06",
+                "forecast_provider": "timesfm",
+            },
+        )
+
+    assert created.status_code == 202
+    assert created.json()["forecast_provider"] == "timesfm"
 
 
 def test_api_rejects_mismatched_or_unknown_forecast_selection(test_settings) -> None:

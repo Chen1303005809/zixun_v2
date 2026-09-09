@@ -1,9 +1,9 @@
 # zixun_v2
 
 本项目从空 SQLite 数据库开始，采集公开的大宗商品资讯，并通过 FastAPI、单并发 Worker
-和 React 研判台提供本机浏览与调度。项目使用独立数据库、K 线缓存和 Kronos 运行时；首次
-预测时自动下载模型权重到 v2 的 `data/models/kronos/`。资讯检索、LLM 校准和所有产物均归
-v2 管理，不依赖相邻项目。
+和 React 研判台提供本机浏览与调度。项目使用独立数据库、K 线缓存和可选预测运行时；首次
+使用相应模型时自动下载权重到 v2 的模型缓存目录。资讯检索、LLM 校准和所有产物均归 v2
+管理，不依赖相邻项目。
 
 ## 快速开始
 
@@ -42,7 +42,7 @@ YAML  ──同步──> SQLite (WAL) <──HTTP── React 研判台
                       │
       东方财富 / 100ppi / Fixture SourceAdapter
                       │
-                      └── v2 Kronos（自动下载并缓存权重）
+                      └── v2 预测 provider（Kronos / TimesFM 3.0）
 ```
 
 `React` 只调用 `/api/v1`，不读取 SQLite、YAML，也不启动子进程。所有站点细节被
@@ -72,7 +72,9 @@ YAML  ──同步──> SQLite (WAL) <──HTTP── React 研判台
 
 # 入队“预测 + v2 资讯校准”任务（需配置 ZIXUN_KLINE_HOST）
 .venv/bin/zixun-v2 forecast enqueue --commodity rebar --contract rb2609 --target-start-date 2026-08-26
-# 只执行 Kronos 预测，不调用 LLM 校准
+# 使用 TimesFM 3.0（也可在 Web/API 中选择）
+.venv/bin/zixun-v2 forecast enqueue --commodity rebar --contract rb2609 --target-start-date 2026-08-26 --forecast-provider timesfm
+# 只执行预测，不调用 LLM 校准（默认 provider 为 Kronos）
 .venv/bin/zixun-v2 forecast enqueue --commodity rebar --contract rb2609 --target-start-date 2026-08-26 --without-calibration
 
 # 仅在明确要求时清理原始页面
@@ -141,20 +143,26 @@ K 线，并显示该品种已收录的去重资讯数量；历史日期可回放
 1. 若预测起点触及今天或未来，则通过行情 TCP 服务的“最新数据”模式查询；完全历史回放才固定查询终点。
    每次请求包含 `ZIXUN_KLINE_HISTORY_BARS` 根预测起点之前的历史，加上 21 根预测路径余量，并原子写入 `data/kline/`；行情服务失败时使用
    v2 自有缓存；
-2. 将本次内存中的 provider JSON 和预测起点传给 v2 自带的 Kronos bridge；若权重尚未缓存，默认自动下载；
+2. 将本次内存中的 provider JSON 和预测起点传给任务选择的预测 bridge；默认是 Kronos，也可选择 TimesFM 3.0；
 3. 读取 v2 SQLite 中与合约品种匹配的资讯；
 4. 只保留 `published_at` 存在且 `available_at <= forecast_origin` 的资讯，并按真实
    `target_close_at` 判断每条资讯可影响的端点；
 5. 调用 OpenAI 兼容 LLM 进行研判，再将每个 7 根 K 线校准节点的概率偏移裁剪到 ±10pp、收益率偏移裁剪到 ±1.5%；
 6. 写入 `data/forecasts/<任务 ID>/forecast_result.json`、`calibration.json` 和图表。图中保留预测起点前
-   约 500 根历史收盘走势；已有实际行情用黑线绘制，尚未发生的目标区间只绘制 Kronos 预测与
+   约 500 根历史收盘走势；已有实际行情用黑线绘制，尚未发生的目标区间只绘制所选模型预测与
    （如启用且可用）资讯校准走势。
 
 没有可用资讯是成功但跳过校准的结果；LLM 未配置、网络失败或返回非法结构时保留并写出原始
 预测值，任务标为 `partial`，不会伪造校准。校准只读取 v2 自有资讯库。
 
 Kronos 使用当前 v2 Python 环境，权重默认缓存于 `data/models/kronos/`；可设置
-`ZIXUN_KRONOS_CACHE_DIR` 和 `ZIXUN_KRONOS_LOCAL_FILES_ONLY`。新 K 线查询需在 `.env` 中设置
+`ZIXUN_KRONOS_CACHE_DIR` 和 `ZIXUN_KRONOS_LOCAL_FILES_ONLY`。TimesFM demo 使用
+`timesfm==3.0.1` 和 `google/timesfm-3.0-pytorch`，默认缓存于 `data/models/timesfm3/`；模型
+在 Web UI 中按任务手动选择，也可在 API/CLI 任务中单独传入 `timesfm`，并按需设置
+`ZIXUN_TIMESFM_CHECKPOINT`、`ZIXUN_TIMESFM_REVISION`、`ZIXUN_TIMESFM_CACHE_DIR`、
+`ZIXUN_TIMESFM_LOCAL_FILES_ONLY`、`ZIXUN_TIMESFM_DEVICE`、`ZIXUN_TIMESFM_CONTEXT_BARS`。
+TimesFM 3.0 demo 只把 close 作为单变量输入，输出 p10/p50/p90；上涨概率标记为
+`probability_source=quantile_interpolation`。新 K 线查询需在 `.env` 中设置
 `ZIXUN_KLINE_HOST`（端口默认 `8891`），可按需设置 `ZIXUN_KLINE_CYCLE_TYPE`、
 `ZIXUN_KLINE_HISTORY_BARS` 和 `ZIXUN_KLINE_CACHE_DIR`；LLM 密钥只通过 `OPENAI_API_KEY` 提供。
 `CALIBRATION_*`（例如 `CALIBRATION_MODEL`、`CALIBRATION_LOOKBACK_DAYS`）可覆盖
@@ -167,7 +175,8 @@ Kronos 使用当前 v2 Python 环境，权重默认缓存于 `data/models/kronos
 - `GET /health`、`GET /overview`、`GET /commodities`、`GET /sources`
 - `PATCH /sources/{id}`（仅 `enabled`）
 - `POST /crawl-runs`、`GET /jobs`、`GET /jobs/{id}`、`GET /jobs/{id}/events`
-- `GET/POST /forecast-runs`（`POST` 传入 `commodity_code`、`contract`、`target_start_date`），
+- `GET/POST /forecast-runs`（`POST` 传入 `commodity_code`、`contract`、`target_start_date`，可选
+  `forecast_provider: kronos|timesfm`；Web UI 会按任务明确传入模型，未传时兼容性默认 Kronos），
   `GET /forecast-runs/{id}`、`GET /forecast-runs/{id}/result`、`GET /forecast-runs/{id}/plot`
 - `GET /articles`、`GET /articles/facets`、`GET /articles/{id}`
 - `GET/POST/PATCH/DELETE /schedules`

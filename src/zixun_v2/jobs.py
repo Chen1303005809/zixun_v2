@@ -450,8 +450,10 @@ class Worker:
             fetch_kline_by_count,
             forecast_kline_request_window,
             render_calibrated_plot,
+            resolve_forecast_provider,
             run_prediction,
         )
+        from zixun_v2.forecast_providers import provider_label
 
         service = JobService(session)
         job = service.get(job_id)
@@ -461,12 +463,19 @@ class Worker:
         stats: dict[str, object] = {"contract": contract}
         with _Heartbeater(self.settings, job.id):
             target_days = job.payload.get("target_days")
+            provider_id: str | None = None
             try:
                 if not isinstance(target_days, list) or not all(isinstance(value, str) for value in target_days):
                     raise ForecastSelectionError("forecast job has no valid target request window")
+                provider_id = resolve_forecast_provider(job.payload.get("forecast_provider"))
+                stats["forecast_provider"] = provider_id
+                context_bars = max(
+                    self.settings.kline_history_bars,
+                    self.settings.timesfm_context_bars if provider_id == "timesfm" else 0,
+                )
                 requested_bars, end_date, end_time = forecast_kline_request_window(
                     target_days,
-                    context_bars=self.settings.kline_history_bars,
+                    context_bars=context_bars,
                 )
             except ForecastSelectionError as exc:
                 job = service.get(job_id)
@@ -487,7 +496,7 @@ class Worker:
                 f"fetching bounded K-line history for {contract}",
                 {
                     "contract": contract,
-                    "context_bars": self.settings.kline_history_bars,
+                    "context_bars": context_bars,
                     "requested_bars": requested_bars,
                     "end_date": end_date,
                     "end_time": end_time,
@@ -525,7 +534,14 @@ class Worker:
                 fetched.stats(),
             )
             session.commit()
-            service.add_event(job, "info", "prediction_started", f"Kronos prediction started for {contract}")
+            assert provider_id is not None
+            service.add_event(
+                job,
+                "info",
+                "prediction_started",
+                f"{provider_label(provider_id)} prediction started for {contract}",
+                {"forecast_provider": provider_id},
+            )
             session.commit()
             try:
                 prediction = run_prediction(self.settings, job, fetched.payload)
@@ -549,8 +565,11 @@ class Worker:
                 job,
                 "info",
                 "prediction_succeeded",
-                f"Kronos prediction completed for {contract}",
-                {"forecast_result": prediction.forecast_path.name},
+                f"{provider_label(prediction.provider_id)} prediction completed for {contract}",
+                {
+                    "forecast_result": prediction.forecast_path.name,
+                    "forecast_provider": prediction.provider_id,
+                },
             )
             if not bool(job.payload.get("calibrate", True)):
                 service.finish(job, status="succeeded", stats=stats)

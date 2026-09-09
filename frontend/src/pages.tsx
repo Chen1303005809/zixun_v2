@@ -478,13 +478,13 @@ function ForecastDrawer({ runId, onClose }: { runId?: string; onClose: () => voi
   const run = useQuery({ queryKey: ['forecast-run', runId], queryFn: ({ signal }) => api.forecastRun(runId as string, signal), enabled: Boolean(runId), refetchInterval: (query) => isActive(query.state.data?.status) ? 5_000 : false })
   const result = useQuery({ queryKey: ['forecast-result', runId], queryFn: ({ signal }) => api.forecastResult(runId as string, signal), enabled: Boolean(runId) && Boolean(run.data && !isActive(run.data.status)), retry: false })
   return <DetailDrawer open={Boolean(runId)} onClose={onClose} title={run.data ? `${run.data.contract ?? '预测'} · ${statusLabel(run.data.status)}` : '预测详情'} width={860}>
-    {run.isLoading ? <LoadingBlock rows={6} /> : run.isError || !run.data ? <ErrorBlock error={run.error} onRetry={() => void run.refetch()} /> : isActive(run.data.status) ? <Space direction="vertical" className="drawer-stack"><Alert type="info" message="预测任务执行中" description="Worker 完成 Kronos 预测后会继续进行资讯校准，详情每 5 秒刷新。" showIcon /><Descriptions bordered size="small" column={1}><Descriptions.Item label="任务 ID">{run.data.id}</Descriptions.Item><Descriptions.Item label="状态"><StatusTag status={run.data.status} /></Descriptions.Item></Descriptions></Space> : run.data.status === 'failed' ? <Alert type="error" message={run.data.error_code ?? '预测失败'} description={run.data.error_message ?? '未提供错误详情'} /> : result.isLoading ? <LoadingBlock rows={8} /> : result.isError || !result.data ? <ErrorBlock error={result.error} onRetry={() => void result.refetch()} /> : <ForecastResultContent result={result.data} runId={run.data.id} />}
+    {run.isLoading ? <LoadingBlock rows={6} /> : run.isError || !run.data ? <ErrorBlock error={run.error} onRetry={() => void run.refetch()} /> : isActive(run.data.status) ? <Space direction="vertical" className="drawer-stack"><Alert type="info" message="预测任务执行中" description={`Worker 完成 ${run.data.forecast_provider === 'timesfm' ? 'TimesFM 3.0' : 'Kronos'} 预测后会继续进行资讯校准，详情每 5 秒刷新。`} showIcon /><Descriptions bordered size="small" column={1}><Descriptions.Item label="任务 ID">{run.data.id}</Descriptions.Item><Descriptions.Item label="预测模型">{run.data.forecast_provider === 'timesfm' ? 'TimesFM 3.0' : 'Kronos'}</Descriptions.Item><Descriptions.Item label="状态"><StatusTag status={run.data.status} /></Descriptions.Item></Descriptions></Space> : run.data.status === 'failed' ? <Alert type="error" message={run.data.error_code ?? '预测失败'} description={run.data.error_message ?? '未提供错误详情'} /> : result.isLoading ? <LoadingBlock rows={8} /> : result.isError || !result.data ? <ErrorBlock error={result.error} onRetry={() => void result.refetch()} /> : <ForecastResultContent result={result.data} runId={run.data.id} />}
   </DetailDrawer>
 }
 
 function ForecastResultContent({ result, runId }: { result: ForecastResultResponse; runId: string }) {
   return <Space direction="vertical" size={16} className="drawer-stack">
-    <Space wrap><StatusTag status={result.run.status} /><Tag>{result.forecast.instrument}</Tag></Space>
+    <Space wrap><StatusTag status={result.run.status} /><Tag>{result.forecast.instrument}</Tag><Tag color="blue">{result.forecast.provider_id === 'timesfm' ? 'TimesFM 3.0' : result.forecast.provider_id}</Tag></Space>
     {result.has_plot ? <Card title="预测走势图" size="small"><Image preview={{ mask: '查看原图' }} src={api.forecastPlotUrl(runId)} alt={`${result.forecast.instrument} 预测走势图`} style={{ display: 'block', width: '100%' }} /></Card> : <Alert type="info" message="预测走势图尚未生成" />}
     <Descriptions bordered size="small" column={2}><Descriptions.Item label="预测起点">{formatDate(result.forecast.origin_timestamp)}</Descriptions.Item><Descriptions.Item label="起点收盘">{result.forecast.origin_close}</Descriptions.Item><Descriptions.Item label="预测区间">固定 21 根 K 线（第 21 根结束：{formatDate(result.forecast.target_close_at.at(-1) ?? '')}）</Descriptions.Item><Descriptions.Item label="任务状态"><StatusTag status={result.run.status} /></Descriptions.Item></Descriptions>
     {result.calibration ? <CalibrationPanel calibration={result.calibration} /> : <Alert type="info" message="本次任务没有生成资讯校准结果" />}
@@ -518,6 +518,10 @@ export function ForecastsPage() {
     .filter((item) => item.sector === activeSector)
     .sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'))
     .map((item) => ({ value: item.code, label: `${item.name}（${item.futures_prefix}）· ${item.news_count} 条资讯` }))
+  const requestedForecastProvider = searchParams.get('forecast_provider')
+  const initialForecastProvider = requestedForecastProvider === 'kronos' || requestedForecastProvider === 'timesfm'
+    ? requestedForecastProvider
+    : 'timesfm'
   const targetStartIsValid = forecastTargetDays(targetStartDate).length === 3
   const updateTargetStartDate = (value: string) => {
     form.setFieldValue('target_start_date', value)
@@ -538,7 +542,7 @@ export function ForecastsPage() {
   return <Space direction="vertical" size={16} className="page-stack">
     <PageTitle title="预测" subtitle="选择板块、品种、合约与预测起点；系统固定预测后续 21 根 K 线" />
     <Card bordered={false} title="创建预测任务">
-      <Alert type="info" showIcon message="Worker 会围绕预测起点拉取约 500 根历史 K 线与固定 21 根预测路径，并写入 data/kline；行情服务不可用时依次使用 v2 缓存和只读 v1 历史。图中已有实际行情为黑线，未来区间只显示预测与资讯校准走势。" style={{ marginBottom: 16 }} />
+      <Alert type="info" showIcon message="Worker 会围绕预测起点拉取约 500 根历史 K 线与固定 21 根预测路径，并写入 data/kline；行情服务不可用时使用 v2 缓存。图中已有实际行情为黑线，未来区间只显示所选模型的预测与资讯校准走势。" style={{ marginBottom: 16 }} />
       <Form
         form={form}
         layout="vertical"
@@ -546,6 +550,7 @@ export function ForecastsPage() {
           sector: initialCommodity?.sector,
           commodity_code: initialCommodity?.code,
           contract: searchParams.get('contract') ?? undefined,
+          forecast_provider: initialForecastProvider,
           target_start_date: targetStartDate,
           calibrate: true,
           lookback_days: 7,
@@ -620,6 +625,9 @@ export function ForecastsPage() {
               onChange={(event) => updateTargetStartDate(event.target.value)}
             />
           </Form.Item>
+          <Form.Item name="forecast_provider" label="预测模型" rules={[{ required: true, message: '请选择预测模型' }]}>
+            <Select style={{ width: 150 }} options={[{ value: 'kronos', label: 'Kronos' }, { value: 'timesfm', label: 'TimesFM 3.0' }]} />
+          </Form.Item>
           <Form.Item name="calibrate" label="资讯校准" valuePropName="checked">
             <Switch checkedChildren="开启" unCheckedChildren="关闭" />
           </Form.Item>
@@ -631,10 +639,10 @@ export function ForecastsPage() {
           {targetStartIsValid ? `预测范围：从 ${targetStartDate} 起固定预测 21 根 K 线` : '请选择工作日作为预测起点'}
         </Typography.Text>
         {activeCommodity ? <Typography.Text type="secondary">已收录资讯：{activeCommodity.news_count} 条（已去重）</Typography.Text> : null}
-        <Collapse ghost items={[{ key: 'advanced', label: '高级校准参数', children: <Space wrap><Form.Item name="lookback_days" label="资讯回溯天数"><InputNumber min={1} max={30} /></Form.Item><Form.Item name="max_articles" label="最多资讯"><InputNumber min={1} max={50} /></Form.Item><Form.Item name="model" label="模型"><Input placeholder="留空使用配置" /></Form.Item><Form.Item name="temperature" label="温度"><InputNumber min={0} max={2} step={0.1} /></Form.Item></Space> }]} />
+        <Collapse ghost items={[{ key: 'advanced', label: '高级校准参数', children: <Space wrap><Form.Item name="lookback_days" label="资讯回溯天数"><InputNumber min={1} max={30} /></Form.Item><Form.Item name="max_articles" label="最多资讯"><InputNumber min={1} max={50} /></Form.Item><Form.Item name="model" label="校准模型"><Input placeholder="留空使用配置" /></Form.Item><Form.Item name="temperature" label="温度"><InputNumber min={0} max={2} step={0.1} /></Form.Item></Space> }]} />
       </Form>
     </Card>
-    <Card bordered={false} title="历史预测任务"><Table rowKey="id" dataSource={items} pagination={false} onRow={(record) => ({ onClick: () => navigate(`/forecasts/${record.id}?contract=${encodeURIComponent(String(record.contract ?? ''))}`), className: 'clickable-row' })} columns={[{ title: '合约', dataIndex: 'contract' }, { title: '预测起点', dataIndex: 'target_days', render: (value: string[] | null) => value?.[0] ?? '—' }, { title: '状态', dataIndex: 'status', render: (value: string) => <StatusTag status={value} /> }, { title: '校准', dataIndex: 'calibrate', render: (value: boolean) => value ? '预测 + 资讯' : '仅预测' }, { title: '创建时间', dataIndex: 'created_at', render: (value: string) => formatDate(value) }, { title: '错误', dataIndex: 'error_message', render: (value: string | null) => compactText(value, 70) }]} /></Card>
+    <Card bordered={false} title="历史预测任务"><Table rowKey="id" dataSource={items} pagination={false} onRow={(record) => ({ onClick: () => navigate(`/forecasts/${record.id}?contract=${encodeURIComponent(String(record.contract ?? ''))}`), className: 'clickable-row' })} columns={[{ title: '合约', dataIndex: 'contract' }, { title: '预测模型', dataIndex: 'forecast_provider', render: (value: string | null) => value === 'timesfm' ? 'TimesFM 3.0' : value ?? '—' }, { title: '预测起点', dataIndex: 'target_days', render: (value: string[] | null) => value?.[0] ?? '—' }, { title: '状态', dataIndex: 'status', render: (value: string) => <StatusTag status={value} /> }, { title: '校准', dataIndex: 'calibrate', render: (value: boolean) => value ? '预测 + 资讯' : '仅预测' }, { title: '创建时间', dataIndex: 'created_at', render: (value: string) => formatDate(value) }, { title: '错误', dataIndex: 'error_message', render: (value: string | null) => compactText(value, 70) }]} /></Card>
     <ForecastDrawer runId={id} onClose={() => navigate({ pathname: '/forecasts', search: compactQuery(searchParams) })} />
   </Space>
 }

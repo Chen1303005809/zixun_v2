@@ -17,6 +17,7 @@ from zixun_v2.forecast import (
     ForecastJobService,
     ForecastSelectionError,
 )
+from zixun_v2.forecast_providers import SUPPORTED_FORECAST_PROVIDERS
 from zixun_v2.jobs import JobConflictError, JobService, Worker
 from zixun_v2.raw import RawStore
 from zixun_v2.settings import REPOSITORY_ROOT, get_settings
@@ -108,6 +109,7 @@ def command_forecast_enqueue(args: argparse.Namespace) -> int:
             requested_by="cli",
             calibration_options={key: value for key, value in options.items() if value is not None},
             commodity_code=args.commodity,
+            forecast_provider=args.forecast_provider,
             target_start_date=args.target_start_date,
         )
         session.commit()
@@ -178,12 +180,13 @@ def build_parser() -> argparse.ArgumentParser:
     enqueue.add_argument("--pages", type=int, choices=range(1, 21))
     enqueue.set_defaults(func=command_crawl_enqueue)
 
-    forecast = commands.add_parser("forecast", help="Kronos forecast and v2 news calibration commands")
+    forecast = commands.add_parser("forecast", help="21-bar forecast and v2 news calibration commands")
     forecast_subcommands = forecast.add_subparsers(dest="forecast_command", required=True)
     forecast_enqueue = forecast_subcommands.add_parser("enqueue", help="enqueue a fixed 21-bar forecast")
     forecast_enqueue.add_argument("--contract", required=True)
     forecast_enqueue.add_argument("--commodity", required=True, help="configured commodity code")
     forecast_enqueue.add_argument("--target-start-date", required=True, help="forecast start trading day (YYYY-MM-DD)")
+    forecast_enqueue.add_argument("--forecast-provider", choices=SUPPORTED_FORECAST_PROVIDERS)
     forecast_enqueue.add_argument("--without-calibration", action="store_true")
     forecast_enqueue.add_argument("--lookback-days", type=int, choices=range(1, 31))
     forecast_enqueue.add_argument("--max-articles", type=int, choices=range(1, 51))

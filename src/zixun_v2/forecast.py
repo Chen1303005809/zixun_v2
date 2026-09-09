@@ -1,4 +1,4 @@
-"""Kronos forecast bridge and v2-owned forecast job/artifact helpers."""
+"""Forecast-provider bridges and v2-owned forecast job/artifact helpers."""
 from __future__ import annotations
 
 import json
@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from zixun_v2.calibration import ForecastLoadError, ForecastSnapshot, extract_contract_prefix, load_forecast
+from zixun_v2.forecast_providers import normalize_forecast_provider, provider_label
 from zixun_v2.jobs import ACTIVE_JOB_STATUSES, JobConflictError, JobNotFoundError, JobService
 from zixun_v2.kline_client import KlineClient, KlineClientError
 from zixun_v2.models import Commodity, Job
@@ -45,11 +46,26 @@ class ForecastSelectionError(ValueError):
     """The selected sector, commodity, and contract do not agree."""
 
 
+def resolve_forecast_provider(requested: Any = None) -> str:
+    """Resolve and validate the provider captured by a forecast job.
+
+    The default is deliberately code-owned. Model selection from the Web UI,
+    API, or CLI is stored on each job and is never read from Settings.
+    """
+
+    if requested is not None and not isinstance(requested, str):
+        raise ForecastSelectionError("forecast_provider must be a string")
+    try:
+        return normalize_forecast_provider(requested)
+    except ValueError as exc:
+        raise ForecastSelectionError(str(exc)) from exc
+
+
 @dataclass(frozen=True)
 class FetchedKline:
     """One in-memory K-line response for a forecast job.
 
-    The payload is passed directly to the Kronos bridge.  Fresh responses are
+    The payload is passed directly to the selected forecast bridge. Fresh responses are
     additionally cached under v2's ``data/kline``; the optional source path is
     audit metadata only and never becomes a prediction input path.
     """
@@ -93,6 +109,7 @@ class PredictionExecution:
     metrics_path: Path | None
     command: tuple[str, ...]
     log_tail: str
+    provider_id: str = "kronos"
 
     def stats(self) -> dict[str, Any]:
         return {
@@ -100,6 +117,7 @@ class PredictionExecution:
             "forecast_plot": self.plot_path.name if self.plot_path else None,
             "forecast_paths": self.paths_csv.name if self.paths_csv else None,
             "metrics": self.metrics_path.name if self.metrics_path else None,
+            "forecast_provider": self.provider_id,
             "prediction_log_tail": self.log_tail,
         }
 
@@ -511,8 +529,10 @@ class ForecastJobService:
         calibrate: bool = True,
         requested_by: str = "api",
         calibration_options: Mapping[str, Any] | None = None,
+        forecast_provider: str | None = None,
     ) -> Job:
         normalised_contract = _normalise_contract(contract)
+        selected_provider = resolve_forecast_provider(forecast_provider)
         commodity = _commodity_for_selection(
             self.session,
             contract=normalised_contract,
@@ -540,6 +560,7 @@ class ForecastJobService:
             requested_by=requested_by,
             payload={
                 "contract": normalised_contract,
+                "forecast_provider": selected_provider,
                 "calibrate": calibrate,
                 "calibration_options": dict(calibration_options or {}),
                 "commodity_code": commodity.code,
@@ -584,15 +605,45 @@ def _tail_output(completed: subprocess.CompletedProcess[str], *, limit: int = 60
     return text[-limit:]
 
 
+def _bridge_for_provider(provider_id: str) -> Path:
+    bridge_name = {
+        "kronos": "kronos_live_forecast.py",
+        "timesfm": "timesfm_live_forecast.py",
+    }.get(provider_id)
+    if bridge_name is None:
+        raise ForecastSelectionError(f"unsupported forecast provider: {provider_id}")
+    return Path(__file__).with_name(bridge_name)
+
+
+def _artifact_provider(path: Path) -> str | None:
+    """Read a provider id without requiring a model package."""
+
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, Mapping):
+        return None
+    model = payload.get("model")
+    if isinstance(model, Mapping) and isinstance(model.get("provider_id"), str):
+        return model["provider_id"]
+    if isinstance(payload.get("kronos"), Mapping):
+        return "kronos"
+    return None
+
+
 def run_prediction(
     settings: Settings,
     job: Job,
     kline_payload: Mapping[str, Any],
 ) -> PredictionExecution:
-    """Run the live Kronos bridge with this job's transient provider payload."""
+    """Run the selected live forecast bridge with this job's transient payload."""
 
     python = Path(sys.executable)
-    bridge = Path(__file__).with_name("kronos_live_forecast.py")
+    provider_id = resolve_forecast_provider(job.payload.get("forecast_provider"))
+    bridge = _bridge_for_provider(provider_id)
     target_start = job.payload.get("target_start_date")
     if not isinstance(target_start, str):
         target_days = job.payload.get("target_days")
@@ -606,7 +657,7 @@ def run_prediction(
 
     paths = artifact_paths(settings, job)
     paths["directory"].mkdir(parents=True, exist_ok=True)
-    command = (
+    command_parts = [
         str(python),
         str(bridge),
         "--output-dir",
@@ -614,8 +665,28 @@ def run_prediction(
         "--target-start",
         target_start,
         "--device",
-        settings.kronos_device,
-    )
+    ]
+    if provider_id == "timesfm":
+        command_parts.extend(
+            [
+                settings.timesfm_device,
+                "--checkpoint",
+                settings.timesfm_checkpoint,
+                "--cache-dir",
+                str(settings.resolved_timesfm_cache_dir()),
+                "--context-bars",
+                str(settings.timesfm_context_bars),
+                "--per-core-batch-size",
+                str(settings.timesfm_per_core_batch_size),
+            ]
+        )
+        if settings.timesfm_revision:
+            command_parts.extend(["--revision", settings.timesfm_revision])
+        if settings.timesfm_local_files_only:
+            command_parts.append("--local-files-only")
+    else:
+        command_parts.append(settings.kronos_device)
+    command = tuple(command_parts)
     try:
         completed = subprocess.run(
             command,
@@ -630,7 +701,7 @@ def run_prediction(
         output = "\n".join(part for part in (exc.stdout, exc.stderr) if isinstance(part, str))[-6000:]
         raise ForecastExecutionError(
             "forecast_timeout",
-            f"Kronos prediction exceeded {settings.forecast_timeout_seconds} seconds",
+            f"{provider_label(provider_id)} prediction exceeded {settings.forecast_timeout_seconds} seconds",
             log_tail=output,
         ) from exc
     except OSError as exc:
@@ -640,13 +711,13 @@ def run_prediction(
     if completed.returncode != 0:
         raise ForecastExecutionError(
             "prediction_failed",
-            f"Kronos exited with status {completed.returncode}",
+            f"{provider_label(provider_id)} exited with status {completed.returncode}",
             log_tail=log_tail,
         )
     if not paths["forecast_result"].is_file():
         raise ForecastExecutionError(
             "forecast_artifact_missing",
-            "Kronos succeeded without forecast_result.json",
+            f"{provider_label(provider_id)} succeeded without forecast_result.json",
             log_tail=log_tail,
         )
     return PredictionExecution(
@@ -656,17 +727,24 @@ def run_prediction(
         metrics_path=paths["metrics"] if paths["metrics"].is_file() else None,
         command=command,
         log_tail=log_tail,
+        provider_id=provider_id,
     )
 
 
 def render_calibrated_plot(settings: Settings, job: Job) -> str | None:
-    """Overlay calibration using the v2 live-forecast bridge's artifact renderer."""
+    """Overlay calibration using the artifact's provider-specific renderer."""
 
     paths = artifact_paths(settings, job)
     if not paths["forecast_result"].is_file() or not paths["calibration"].is_file():
         return "forecast or calibration artifact is missing"
     python = Path(sys.executable)
-    bridge = Path(__file__).with_name("kronos_live_forecast.py")
+    try:
+        provider_id = _artifact_provider(paths["forecast_result"]) or resolve_forecast_provider(
+            job.payload.get("forecast_provider")
+        )
+        bridge = _bridge_for_provider(provider_id)
+    except ForecastSelectionError as exc:
+        return str(exc)
     if not python.is_file() or not bridge.is_file():
         return "forecast environment is unavailable for calibrated plot rendering"
     staged = paths["plot"].with_name(f".{paths['plot'].stem}.calibrating{paths['plot'].suffix}")
@@ -683,7 +761,7 @@ def render_calibrated_plot(settings: Settings, job: Job) -> str | None:
     try:
         completed = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
         if completed.returncode != 0 or not staged.is_file():
-            return _tail_output(completed) or "Kronos calibrated plot renderer failed"
+            return _tail_output(completed) or f"{provider_label(provider_id)} calibrated plot renderer failed"
         staged.replace(paths["plot"])
         return None
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -714,6 +792,8 @@ def load_forecast_display(settings: Settings, job: Job) -> dict[str, Any] | None
     return {
         "forecast": {
             "instrument": snapshot.instrument,
+            "provider_id": snapshot.provider_id,
+            "model_version": snapshot.model_version,
             "origin_timestamp": snapshot.origin_timestamp,
             "origin_close": snapshot.origin_close,
             "target_days": list(snapshot.target_days),

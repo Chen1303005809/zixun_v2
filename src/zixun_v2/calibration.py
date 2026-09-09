@@ -1,10 +1,11 @@
 """Forecast-origin-safe news calibration backed by the v2 article catalogue.
 
-The numerical forecast artifact is produced by the established Kronos workflow.
-This module deliberately owns the other half of the contract: it maps an
-instrument to v2's commodity catalogue, admits only information available at
-the forecast origin, asks an OpenAI-compatible LLM for bounded shifts, and
-writes an auditable ``calibration.json`` alongside the forecast artifact.
+The numerical forecast artifact is produced by the selected v2 forecast
+provider. This module deliberately owns the other half of the contract: it
+maps an instrument to v2's commodity catalogue, admits only information
+available at the forecast origin, asks an OpenAI-compatible LLM for bounded
+shifts, and writes an auditable ``calibration.json`` alongside the forecast
+artifact.
 """
 from __future__ import annotations
 
@@ -290,6 +291,8 @@ class ForecastSnapshot:
     target_days: tuple[str, str, str]
     days: tuple[DayForecast, DayForecast, DayForecast]
     target_close_at: tuple[datetime, datetime, datetime]
+    provider_id: str = "kronos"
+    model_version: str = "legacy"
 
     @property
     def forecast_origin(self) -> datetime:
@@ -303,7 +306,7 @@ class ForecastSnapshot:
         )  # type: ignore[return-value]
 
 
-def _compute_returns_from_path(path: list[Any], day_end_indices: list[Any], origin_close: float) -> list[float]:
+def _compute_returns_from_path(path: Sequence[Any], day_end_indices: Sequence[Any], origin_close: float) -> list[float]:
     if origin_close == 0:
         raise ForecastLoadError("origin_close cannot be zero")
     if len(day_end_indices) != 3:
@@ -320,51 +323,108 @@ def _compute_returns_from_path(path: list[Any], day_end_indices: list[Any], orig
     return returns
 
 
-def _extract_predicted_returns(kronos: Mapping[str, Any], metrics: Mapping[str, Any]) -> tuple[list[float], list[str]]:
-    endpoints = _mapping(_mapping(_mapping(metrics.get("three_day")).get("kronos")).get("endpoints"))
+def _compute_returns_from_close_path(
+    path: Sequence[Any], day_end_indices: Sequence[Any], origin_close: float
+) -> list[float]:
+    if origin_close == 0:
+        raise ForecastLoadError("origin_close cannot be zero")
+    if len(day_end_indices) != 3:
+        raise ForecastLoadError("day_end_indices must contain three elements")
+    try:
+        values = [float(value) for value in path]
+    except (TypeError, ValueError) as exc:
+        raise ForecastLoadError("predicted close path contains non-numeric values") from exc
+    returns: list[float] = []
+    for raw_index in day_end_indices:
+        index = int(raw_index)
+        if index < 0 or index >= len(values):
+            raise ForecastLoadError("day_end_index is outside the predicted close path")
+        returns.append(values[index] / origin_close - 1.0)
+    return returns
+
+
+def _three_values(value: Any, label: str) -> list[float] | None:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or len(value) != 3:
+        return None
+    try:
+        return [float(item) for item in value]
+    except (TypeError, ValueError):
+        raise ForecastLoadError(f"{label} must contain three numeric values") from None
+
+
+def _extract_probabilities(prediction: Mapping[str, Any]) -> list[float]:
+    for field_name in ("up_probabilities", "day_up_probabilities"):
+        values = _three_values(prediction.get(field_name), f"prediction.{field_name}")
+        if values is not None:
+            return values
+    probabilities: list[float] = []
+    for day in (1, 2, 3):
+        try:
+            probabilities.append(float(prediction[f"day{day}_up_probability"]))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ForecastLoadError(f"forecast artifact has no day{day}_up_probability") from exc
+    return probabilities
+
+
+def _extract_predicted_returns(
+    prediction: Mapping[str, Any], metrics: Mapping[str, Any]
+) -> tuple[list[float], list[str]]:
+    endpoints = _mapping(metrics.get("endpoints"))
+    if not endpoints:
+        endpoints = _mapping(_mapping(_mapping(metrics.get("three_day")).get("kronos")).get("endpoints"))
     if all(isinstance(endpoints.get(f"day{day}"), Mapping) for day in (1, 2, 3)):
         try:
             return [float(_mapping(endpoints[f"day{day}"])["predicted_return"]) for day in (1, 2, 3)], ["metrics"] * 3
         except (KeyError, TypeError, ValueError):
             pass
-    raw_indices = kronos.get("day_end_indices")
+    direct = _three_values(prediction.get("predicted_returns"), "prediction.predicted_returns")
+    if direct is not None:
+        return direct, ["predicted_returns"] * 3
+    raw_indices = prediction.get("day_end_indices")
     if not isinstance(raw_indices, list) or len(raw_indices) != 3:
-        raise ForecastLoadError("kronos.day_end_indices must contain three elements")
-    origin_close = kronos.get("origin_close")
+        raise ForecastLoadError("prediction.day_end_indices must contain three elements")
+    origin_close = prediction.get("origin_close")
     if origin_close is None:
-        raise ForecastLoadError("kronos.origin_close is required")
+        raise ForecastLoadError("prediction.origin_close is required")
+    for path_field in ("p50_close", "predicted_close", "median_close"):
+        path = prediction.get(path_field)
+        if isinstance(path, list):
+            try:
+                return _compute_returns_from_close_path(path, raw_indices, float(origin_close)), [path_field] * 3
+            except (ForecastLoadError, TypeError, ValueError):
+                continue
     for path_field in ("predicted_path", "median_path", "mean_path"):
-        path = kronos.get(path_field)
+        path = prediction.get(path_field)
         if not isinstance(path, list):
             continue
         try:
             return _compute_returns_from_path(path, raw_indices, float(origin_close)), [path_field] * 3
         except (ForecastLoadError, TypeError, ValueError):
             continue
-    raise ForecastLoadError("no usable three-day predicted return path")
+    raise ForecastLoadError("no usable three-day predicted close path")
 
 
 def _extract_target_close_at(
-    kronos: Mapping[str, Any], target_days: tuple[str, str, str]
+    prediction: Mapping[str, Any], target_days: tuple[str, str, str]
 ) -> tuple[datetime, datetime, datetime]:
-    explicit = kronos.get("target_close_at")
+    explicit = prediction.get("target_close_at")
     if isinstance(explicit, list) and len(explicit) == 3:
         return tuple(parse_shanghai_datetime(value, required=True) for value in explicit)  # type: ignore[return-value]
-    indices = kronos.get("day_end_indices")
+    indices = prediction.get("day_end_indices")
     if not isinstance(indices, list) or len(indices) != 3:
         raise ForecastLoadError("forecast is missing target_close_at and day_end_indices")
-    close_timestamps = kronos.get("target_close_timestamps")
+    close_timestamps = prediction.get("target_close_timestamps")
     if isinstance(close_timestamps, list):
         try:
             return tuple(parse_shanghai_datetime(close_timestamps[int(index)], required=True) for index in indices)  # type: ignore[return-value]
         except (IndexError, TypeError, ValueError) as exc:
-            raise ForecastLoadError("kronos.target_close_timestamps is invalid") from exc
-    bar_timestamps = kronos.get("target_timestamps")
+            raise ForecastLoadError("prediction.target_close_timestamps is invalid") from exc
+    bar_timestamps = prediction.get("target_timestamps")
     if isinstance(bar_timestamps, list):
         try:
             values = tuple(parse_shanghai_datetime(bar_timestamps[int(index)], required=True) for index in indices)
         except (IndexError, TypeError, ValueError) as exc:
-            raise ForecastLoadError("kronos.target_timestamps is invalid") from exc
+            raise ForecastLoadError("prediction.target_timestamps is invalid") from exc
         if any(value.strftime("%H:%M:%S") != "14:00:00" for value in values):
             raise ForecastLoadError("legacy forecast endpoints do not reach the 15:00 close")
         return tuple(value + DEFAULT_BAR_DURATION for value in values)  # type: ignore[return-value]
@@ -381,34 +441,39 @@ def load_forecast(path: Path | str) -> ForecastSnapshot:
         raise ForecastLoadError(f"cannot parse forecast_result.json: {exc}") from exc
     if not isinstance(payload, Mapping):
         raise ForecastLoadError("forecast_result.json must be an object")
-    kronos = _mapping(payload.get("kronos"))
-    if not kronos:
-        raise ForecastLoadError("forecast_result.json is missing kronos")
-    instrument = str(kronos.get("instrument") or _mapping(payload.get("source")).get("instrument") or "").strip()
+    prediction = _mapping(payload.get("prediction"))
+    model = _mapping(payload.get("model"))
+    if prediction:
+        provider_id = str(model.get("provider_id") or prediction.get("provider_id") or "unknown")
+        model_version = str(model.get("model_version") or prediction.get("model_version") or "unknown")
+    else:
+        # Existing artifacts predate the generic provider contract and keep
+        # their payload under ``kronos``.
+        prediction = _mapping(payload.get("kronos"))
+        provider_id = "kronos"
+        model_version = "legacy"
+    if not prediction:
+        raise ForecastLoadError("forecast_result.json is missing prediction")
+    instrument = str(prediction.get("instrument") or _mapping(payload.get("source")).get("instrument") or "").strip()
     if not instrument:
         raise ForecastLoadError("forecast artifact has no instrument")
-    origin_raw = kronos.get("forecast_origin") or kronos.get("origin_timestamp")
+    origin_raw = prediction.get("forecast_origin") or prediction.get("origin_timestamp")
     if origin_raw is None:
         raise ForecastLoadError("forecast artifact has no forecast origin")
     origin = parse_shanghai_datetime(origin_raw, required=True)
-    target_raw = kronos.get("target_days")
+    target_raw = prediction.get("target_days")
     if not isinstance(target_raw, list) or len(target_raw) != 3:
-        raise ForecastLoadError("kronos.target_days must contain three elements")
+        raise ForecastLoadError("prediction.target_days must contain three elements")
     target_days = tuple(
         (parse_shanghai_datetime(value).date().isoformat() if parse_shanghai_datetime(value) else str(value)[:10])
         for value in target_raw
     )
-    origin_close = kronos.get("origin_close")
+    origin_close = prediction.get("origin_close")
     if origin_close is None:
         raise ForecastLoadError("forecast artifact has no origin_close")
-    probabilities: list[float] = []
-    for day in (1, 2, 3):
-        try:
-            probabilities.append(float(kronos[f"day{day}_up_probability"]))
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ForecastLoadError(f"forecast artifact has no day{day}_up_probability") from exc
-    returns, return_sources = _extract_predicted_returns(kronos, _mapping(payload.get("metrics")))
-    close_at = _extract_target_close_at(kronos, target_days)  # type: ignore[arg-type]
+    probabilities = _extract_probabilities(prediction)
+    returns, return_sources = _extract_predicted_returns(prediction, _mapping(payload.get("metrics")))
+    close_at = _extract_target_close_at(prediction, target_days)  # type: ignore[arg-type]
     days = tuple(
         DayForecast(
             day=day,
@@ -422,11 +487,13 @@ def load_forecast(path: Path | str) -> ForecastSnapshot:
     return ForecastSnapshot(
         instrument=instrument,
         origin_timestamp=format_shanghai_datetime(origin) or str(origin_raw),
-        origin_trading_day=str(kronos.get("origin_trading_day") or origin.date().isoformat()),
+        origin_trading_day=str(prediction.get("origin_trading_day") or origin.date().isoformat()),
         origin_close=float(origin_close),
         target_days=target_days,  # type: ignore[arg-type]
         days=days,  # type: ignore[arg-type]
         target_close_at=close_at,
+        provider_id=provider_id,
+        model_version=model_version,
     )
 
 
@@ -693,7 +760,7 @@ def retrieve_articles(
 
 SYSTEM_PROMPT = """你是一名商品产业基本面分析师，擅长结合产业资讯校准技术面预测。
 
-你将收到 Kronos 固定 21 根 K 线路径上第 7、14、21 根的预测节点，
+你将收到选定预测模型固定 21 根 K 线路径上第 7、14、21 根的预测节点，
 以及预测起点之前可获得的产业资讯。请基于资讯做“研判 + 温和数值校准”。
 
 规则：
@@ -1034,6 +1101,8 @@ def build_output(
         "meta": meta,
         "forecast": {
             "instrument": snapshot.instrument,
+            "provider_id": snapshot.provider_id,
+            "model_version": snapshot.model_version,
             "commodity_code": commodity.code,
             "commodity_label": commodity.name,
             "origin_timestamp": snapshot.origin_timestamp,

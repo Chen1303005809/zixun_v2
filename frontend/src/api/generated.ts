@@ -627,6 +627,8 @@ export interface components {
             commodity_code: string;
             /** Contract */
             contract: string;
+            /** Forecast Provider */
+            forecast_provider?: ("kronos" | "timesfm") | null;
             /** Lookback Days */
             lookback_days?: number | null;
             /** Max Articles */
@@ -647,10 +649,14 @@ export interface components {
             days: components["schemas"]["ForecastDayResponse"][];
             /** Instrument */
             instrument: string;
+            /** Model Version */
+            model_version: string;
             /** Origin Close */
             origin_close: number;
             /** Origin Timestamp */
             origin_timestamp: string;
+            /** Provider Id */
+            provider_id: string;
             /** Target Close At */
             target_close_at: string[];
             /** Target Days */
@@ -702,6 +708,8 @@ export interface components {
             error_message: string | null;
             /** Finished At */
             finished_at: string | null;
+            /** Forecast Provider */
+            forecast_provider?: string | null;
             /** Heartbeat At */
             heartbeat_at: string | null;
             /** Id */

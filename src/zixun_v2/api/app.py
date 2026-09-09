@@ -76,6 +76,7 @@ class ForecastRunRequest(StrictRequest):
     contract: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z][A-Za-z0-9._-]*$")
     commodity_code: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
     target_start_date: date
+    forecast_provider: Literal["kronos", "timesfm"] | None = None
     calibrate: bool = True
     lookback_days: int | None = Field(default=None, ge=1, le=30)
     max_articles: int | None = Field(default=None, ge=1, le=50)
@@ -206,6 +207,7 @@ def _serialize_job(item: Job) -> dict[str, Any]:
     }
     if item.kind == "forecast":
         payload["contract"] = item.payload.get("contract")
+        payload["forecast_provider"] = item.payload.get("forecast_provider")
         payload["calibrate"] = bool(item.payload.get("calibrate", True))
         target_days = item.payload.get("target_days")
         payload["target_days"] = target_days if isinstance(target_days, list) else None
@@ -414,6 +416,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 calibrate=payload.calibrate,
                 calibration_options={key: value for key, value in options.items() if value is not None},
                 commodity_code=payload.commodity_code,
+                forecast_provider=payload.forecast_provider,
                 target_start_date=payload.target_start_date,
             )
         except ForecastJobConflictError as exc:

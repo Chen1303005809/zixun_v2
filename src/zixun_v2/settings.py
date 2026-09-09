@@ -38,17 +38,23 @@ class Settings(BaseSettings):
     kline_host: str | None = None
     kline_port: int = Field(default=8891, ge=1, le=65535)
     kline_timeout_seconds: float = Field(default=20.0, gt=0, le=300)
-    # Cycle type 2 is the hourly/intraday feed used by the Kronos bridge.
+    # Cycle type 2 is the hourly/intraday feed used by the forecast bridges.
     # Cycle type 3 returns one daily bar and cannot supply a session path.
     kline_cycle_type: int = Field(default=2, ge=0, le=100)
-    # Kronos receives a 256-bar model context. Keep a modest pre-target
-    # history for its input and for rendering the chart, rather than fetching
-    # the provider's old 4,000-bar default for every prediction. Forecast
-    # requests reserve 21 bars for the fixed prediction horizon.
+    # Keep a modest pre-target history for model input and chart rendering,
+    # rather than fetching the provider's old 4,000-bar default for every
+    # prediction. Forecast requests reserve 21 bars for the fixed horizon.
     kline_history_bars: int = Field(default=500, ge=256, le=2_000)
     kline_max_response_bytes: int = Field(default=64 * 1024 * 1024, ge=1024, le=512 * 1024 * 1024)
     forecast_output_dir: Path = Path("data/forecasts")
     kronos_device: str = "auto"
+    timesfm_checkpoint: str = "google/timesfm-3.0-pytorch"
+    timesfm_revision: str | None = None
+    timesfm_cache_dir: Path = Path("data/models/timesfm3")
+    timesfm_local_files_only: bool = False
+    timesfm_device: str = "auto"
+    timesfm_context_bars: int = Field(default=500, ge=32, le=15_360)
+    timesfm_per_core_batch_size: int = Field(default=1, ge=1, le=256)
     forecast_timeout_seconds: int = 1800
     calibration_config_path: Path = Path("config/calibration.yaml")
     # This deliberately accepts the conventional key name from the same .env
@@ -76,6 +82,9 @@ class Settings(BaseSettings):
     def resolved_kronos_cache_dir(self) -> Path:
         return self._resolve(self.kronos_cache_dir)
 
+    def resolved_timesfm_cache_dir(self) -> Path:
+        return self._resolve(self.timesfm_cache_dir)
+
     def resolved_kline_cache_dir(self) -> Path:
         if self.kline_cache_dir is not None:
             return self._resolve(self.kline_cache_dir)
@@ -102,6 +111,7 @@ class Settings(BaseSettings):
         (self.resolved_data_dir() / "raw").mkdir(parents=True, exist_ok=True)
         self.resolved_kline_cache_dir().mkdir(parents=True, exist_ok=True)
         self.resolved_kronos_cache_dir().mkdir(parents=True, exist_ok=True)
+        self.resolved_timesfm_cache_dir().mkdir(parents=True, exist_ok=True)
         self.resolved_forecast_output_dir().mkdir(parents=True, exist_ok=True)
         (REPOSITORY_ROOT / "logs").mkdir(parents=True, exist_ok=True)
 

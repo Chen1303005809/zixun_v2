@@ -113,6 +113,7 @@ class JobResponse(ResponseModel):
     heartbeat_at: datetime | None
     finished_at: datetime | None
     contract: str | None = None
+    forecast_provider: str | None = None
     calibrate: bool | None = None
     target_days: list[str] | None = None
 
@@ -187,6 +188,8 @@ class ForecastDayResponse(ResponseModel):
 
 class ForecastSummaryResponse(ResponseModel):
     instrument: str
+    provider_id: str
+    model_version: str
     origin_timestamp: str
     origin_close: float
     target_days: list[str]
