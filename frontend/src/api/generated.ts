@@ -447,12 +447,16 @@ export interface components {
             forecast_origin: string;
             /** Instrument */
             instrument: string;
+            /** Model Version */
+            model_version?: string | null;
             /** Origin Close */
             origin_close: number;
             /** Origin Timestamp */
             origin_timestamp: string;
             /** Origin Trading Day */
             origin_trading_day: string;
+            /** Provider Id */
+            provider_id?: string | null;
             /** Target Close At */
             target_close_at: string[];
             /** Target Days */

@@ -496,6 +496,70 @@ def test_api_can_select_timesfm_for_one_forecast_run(test_settings) -> None:
     assert created.json()["forecast_provider"] == "timesfm"
 
 
+def test_api_returns_timesfm_result_with_calibration_metadata(database, test_settings, tmp_path) -> None:
+    settings = test_settings.model_copy(update={"forecast_output_dir": tmp_path / "outputs"})
+    job = ForecastJobService(database, settings).enqueue(
+        contract="rb2609",
+        commodity_code="rebar",
+        target_start_date="2020-01-06",
+        calibrate=True,
+        forecast_provider="timesfm",
+    )
+    paths = artifact_paths(settings, job)
+    paths["forecast_result"].parent.mkdir(parents=True, exist_ok=True)
+    paths["forecast_result"].write_text(json.dumps(_timesfm_forecast_payload()), encoding="utf-8")
+    # This creates the same calibration shape as a completed TimesFM run,
+    # including provider_id and model_version in the nested forecast object.
+    paths["calibration"].write_text(
+        json.dumps(
+            {
+                "meta": {},
+                "forecast": {
+                    "instrument": "rb2609",
+                    "provider_id": "timesfm",
+                    "model_version": "3.0",
+                    "commodity_code": "rebar",
+                    "commodity_label": "螺纹钢",
+                    "origin_timestamp": "2026-08-25T10:00:00+08:00",
+                    "forecast_origin": "2026-08-25T10:00:00+08:00",
+                    "origin_trading_day": "2026-08-25",
+                    "origin_close": 100.0,
+                    "target_days": ["2026-08-26", "2026-08-27", "2026-08-28"],
+                    "target_close_at": [
+                        "2026-08-26T15:00:00+08:00",
+                        "2026-08-27T15:00:00+08:00",
+                        "2026-08-28T15:00:00+08:00",
+                    ],
+                },
+                "view": "range",
+                "confidence": 0.0,
+                "commentary": "",
+                "days": [
+                    {
+                        "day": day,
+                        "target_close_at": f"2026-08-{25 + day}T15:00:00+08:00",
+                        "original": {"up_probability": 0.5, "predicted_return": 0.0},
+                        "calibrated": {"up_probability": 0.5, "predicted_return": 0.0},
+                        "applied_shift": {"prob": 0.0, "return": 0.0},
+                        "agreement": "agree",
+                        "direction_flipped": False,
+                    }
+                    for day in (1, 2, 3)
+                ],
+                "sources": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    database.commit()
+
+    with TestClient(create_app(settings)) as client:
+        response = client.get(f"/api/v1/forecast-runs/{job.id}/result")
+
+    assert response.status_code == 200
+    assert response.json()["calibration"]["forecast"]["provider_id"] == "timesfm"
+
+
 def test_api_rejects_mismatched_or_unknown_forecast_selection(test_settings) -> None:
     app = create_app(test_settings)
     with TestClient(app) as client:

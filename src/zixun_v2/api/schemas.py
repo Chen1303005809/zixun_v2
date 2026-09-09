@@ -252,6 +252,8 @@ class CalibrationMetaResponse(ResponseModel):
 
 class CalibrationForecastResponse(ResponseModel):
     instrument: str
+    provider_id: str | None = None
+    model_version: str | None = None
     commodity_code: str
     commodity_label: str
     origin_timestamp: str
